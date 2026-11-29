@@ -225,7 +225,8 @@ component App
       let n = match parseNumber(countDraft) { case some(x) => min(1000000, max(0, floor(x))), case none => 0 }
       countId = ""
       if n != before
-        send counted = setStock(code, current, id, n)
+        // Sent as the difference from the count shown, as +/− are, so a tap someone else made meanwhile stays.
+        send counted = adjustStock(code, current, id, n - before)
         lastWrite = "counted"
         undoStore = current
         undoProduct = id

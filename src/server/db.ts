@@ -10,49 +10,39 @@ export const db = () => {
 };
 
 // The tables, for Expo Hosting (below) and server.ts alike, so tests run on production's schema.
-// AUTOINCREMENT so a deleted store's or product's ID is never reused by a new one.
+// IDs are text: a phone names a store or product it adds with a UUID it makes, offline or not, and the
+// server keeps it; rows from before then keep their numbers, as text ("1").
 // No foreign keys: Turso's HTTP connections don't keep PRAGMA foreign_keys, so the API checks references itself.
-export const SCHEMA = [
-  "CREATE TABLE IF NOT EXISTS products (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL)",
-  "CREATE TABLE IF NOT EXISTS stores (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL)",
-  `CREATE TABLE IF NOT EXISTS stock (
-    store_id INTEGER NOT NULL,
-    product_id INTEGER NOT NULL,
-    count INTEGER NOT NULL CHECK (count >= 0),
-    PRIMARY KEY (store_id, product_id)
-  )`,
-  // Each +/− a device queued, by the ID it made: a resend is applied once. Also the stock history.
-  // `at` is when it was tapped (the device's clock, never later than the server's).
-  `CREATE TABLE IF NOT EXISTS stock_changes (
-    id TEXT PRIMARY KEY,
-    store_id INTEGER NOT NULL,
-    product_id INTEGER NOT NULL,
-    delta INTEGER NOT NULL,
-    at INTEGER NOT NULL
-  )`,
-  // Each typed count, by its ID, with when it was typed: the latest one sets the count (see applyChange).
-  `CREATE TABLE IF NOT EXISTS stock_counts (
-    id TEXT PRIMARY KEY,
-    store_id INTEGER NOT NULL,
-    product_id INTEGER NOT NULL,
-    count INTEGER NOT NULL,
-    at INTEGER NOT NULL
-  )`,
-  // A store or product a device added offline, by the ID the device gave it, and the row it became,
-  // so the device's later changes that name it by that ID reach it.
-  `CREATE TABLE IF NOT EXISTS added (
-    id TEXT PRIMARY KEY,
-    list TEXT NOT NULL,
-    item_id INTEGER NOT NULL
-  )`,
-];
+const TABLES: Record<string, string> = {
+  products: 'id TEXT PRIMARY KEY, name TEXT NOT NULL',
+  stores: 'id TEXT PRIMARY KEY, name TEXT NOT NULL',
+  stock: 'store_id TEXT NOT NULL, product_id TEXT NOT NULL, count INTEGER NOT NULL CHECK (count >= 0), PRIMARY KEY (store_id, product_id)',
+  // Each +/− (and typed count, sent as its difference) a device queued, by the ID it made: a resend is
+  // applied once. Also the stock history; `at` is when the server took it.
+  stock_changes: 'id TEXT PRIMARY KEY, store_id TEXT NOT NULL, product_id TEXT NOT NULL, delta INTEGER NOT NULL, at INTEGER NOT NULL',
+};
+export const SCHEMA = Object.entries(TABLES).map(([t, cols]) => `CREATE TABLE IF NOT EXISTS ${t} (${cols})`);
+
+// Creates the tables, and rebuilds any from before text IDs (integer `id` or `store_id`) with its rows,
+// in one transaction; TEXT columns store the old numbers as text.
+// shortcut: two server instances migrating at once both copy the same rows; fine for a one-time move.
+export async function migrate(db: { batch: Client['batch']; execute: Client['execute'] }) {
+  await db.batch(SCHEMA, 'write');
+  const old = [];
+  for (const [t, cols] of Object.entries(TABLES)) {
+    const key = t === 'products' || t === 'stores' ? 'id' : 'store_id';
+    const rs = await db.execute({ sql: `SELECT type FROM pragma_table_info('${t}') WHERE name = ?`, args: [key] });
+    if (String(rs.rows[0]?.type).toUpperCase() !== 'INTEGER') continue;
+    old.push(`CREATE TABLE ${t}_text (${cols})`, `INSERT INTO ${t}_text SELECT * FROM ${t}`, `DROP TABLE ${t}`, `ALTER TABLE ${t}_text RENAME TO ${t}`);
+  }
+  if (old.length) await db.batch(old, 'write');
+}
+type Client = ReturnType<typeof createClient>;
 
 let schema: Promise<unknown> | undefined;
 // Create tables once per server instance; a failed attempt is retried on the next request.
 export const ready = () =>
-  (schema ??= db()
-    .batch(SCHEMA, "write")
-    .catch((e) => {
+  (schema ??= migrate(db()).catch((e) => {
       schema = undefined;
       throw e;
     }));

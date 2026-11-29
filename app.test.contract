@@ -181,7 +181,7 @@ test "a store and a product added offline take taps and a typed count, and reach
   clock +10000
   clock data
   clock settle
-  // The server took them in order: the count of 7 replaced the two taps before it, and the one after went on top.
+  // The typed 7 went as +5 (7 less the 2 shown), so the server adds up to the same 8.
   expect text "sync-label" == "Saved"
   expect state current == "02e47184-74e9-4153-bcc4-3d9213f0938d"
   expect text "count-deb201fb-035c-4c32-bbbf-3da08991a485" == "8"
@@ -194,8 +194,9 @@ test "a store and a product added offline take taps and a typed count, and reach
   tap "sign-in"
   clock data
   clock settle
+  // The server kept the IDs this device made.
   expect text "store-name" == "Airport"
-  expect text "count-1" == "8"
+  expect text "count-deb201fb-035c-4c32-bbbf-3da08991a485" == "8"
 
 test "waiting changes go out as soon as the connection comes back"
   stored code "test-code"
@@ -215,17 +216,38 @@ test "waiting changes go out as soon as the connection comes back"
   tap "plus-1"
   clock data
   expect text "sync-label" == "Offline · 3 waiting"
+  // Someone else adds one meanwhile. The typed 5 went as +4, so their tap stays: 1 + 4 + 1 + 1.
+  request POST "/adjust" {"storeId": 1, "productId": 1, "delta": 1} as test-code
   pass fetch "http://127.0.0.1:8787"
   prefer online true
   // Well before the next 10 s poll, and with no tap.
   clock +1
   clock data
   expect text "sync-label" == "Saved"
-  expect text "count-1" == "6"
-  request POST "/adjust" {"storeId": 1, "productId": 1, "delta": 1} as test-code
+  expect text "count-1" == "7"
+
+test "a name someone else added while this device was offline is refused and says why"
+  stored code "test-code"
+  clock data
+  tap "tab-products"
+  fail fetch "http://127.0.0.1:8787"
+  type "new-products" "Decaf"
+  tap "add-products"
+  clock data
+  expect state products.items.0.name == "Decaf"
+  request POST "/products" {"name": "decaf"} as test-code
+  request POST "/stores" {"name": "Downtown"} as test-code
+  pass fetch "http://127.0.0.1:8787"
+  tap "tab-stock"
   clock +10000
   clock data
-  expect text "count-1" == "7"
+  clock settle
+  expect text "notice" == "“decaf” is already on the list."
+  // The products list was read alongside that send; the next poll drops the refused one.
+  clock +10000
+  clock data
+  expect state products.items.length == 1
+  expect state products.items.0.id == "1"
 
 test "a typed count the server refused offers no Undo, and signing out forgets the failure"
   stored code "test-code"

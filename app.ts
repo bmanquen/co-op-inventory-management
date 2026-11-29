@@ -8,13 +8,14 @@ export const API = import.meta.env.API_BASE_URL ?? 'http://127.0.0.1:8787';
 const OUTBOX = 'app:/data/outbox.db';
 export const grants = `net.fetch ${API}\nsqlite.open ${OUTBOX}\ndevice.background-sync`;
 
-type Row = { id: number; name: string; out: number; low: number };
-type Line = { id: number; name: string; count: number };
+// IDs are text: a UUID this or another device made, or a number from before ("1").
+type Row = { id: string; name: string; out: number; low: number };
+type Line = { id: string; name: string; count: number };
 const isRow = (v: unknown): v is Row =>
-  v !== null && typeof v === 'object' && Number.isSafeInteger((v as Row).id) && typeof (v as Row).name === 'string' &&
+  v !== null && typeof v === 'object' && typeof (v as Row).id === 'string' && typeof (v as Row).name === 'string' &&
   Number.isInteger((v as Row).out) && Number.isInteger((v as Row).low);
 const isLine = (v: unknown): v is Line =>
-  v !== null && typeof v === 'object' && Number.isSafeInteger((v as Line).id) && typeof (v as Line).name === 'string' && Number.isInteger((v as Line).count);
+  v !== null && typeof v === 'object' && typeof (v as Line).id === 'string' && typeof (v as Line).name === 'string' && Number.isInteger((v as Line).count);
 
 // The team code travels as a bearer token on every request.
 const request = (code: string, path: string, init: RequestInit = {}, timeout = 10000) =>
@@ -43,20 +44,20 @@ async function write(code: string, path: string, init: RequestInit) {
   }
 }
 
-// The server's list with this device's own IDs for what it added, and its adds still waiting.
+// The server's list with this device's adds still waiting.
 async function names(code: string, list: List, storage: Storage): Promise<Result<'loadStores'>> {
   if (code === '') return { code, denied: false, items: [], offline: false };
-  // Waiting adds before the server's list, its IDs for them after: an add sent in between shows once, either way.
+  // Waiting adds before the server's list: an add sent in between shows once, either way.
   const waiting = await queued(storage, code);
   const got = await fromDevice(storage, list, async (timeout) => {
-    const body = await read(code, `/${list}`, timeout);
+    // ?ids=text: every row, by its text ID (builds from before get numbered rows only).
+    const body = await read(code, `/${list}?ids=text`, timeout);
     if (!body) return 'denied';
     if (!body.every(isRow)) throw new Error('The server returned an invalid list.');
-    return body.map((r) => ({ id: String(r.id), name: r.name, out: r.out, low: r.low }));
+    return body.map((r) => ({ id: r.id, name: r.name, out: r.out, low: r.low }));
   });
   if (got === 'denied') return { code, denied: true, items: [], offline: false };
-  const own = await ownIds(storage, list);
-  const items = withAdds(got.value.map((r) => ({ ...r, id: own.get(r.id) ?? r.id })), waiting, list, { out: 0, low: 0 });
+  const items = withAdds(got.value, waiting, list, { out: 0, low: 0 });
   return { code, denied: false, items: list === 'stores' ? await withWaitingTotals(storage, waiting, items) : items, offline: got.offline };
 }
 
@@ -65,19 +66,15 @@ const isList = (list: string): list is List => list === 'products' || list === '
 
 // Local-first: the device's database is what every screen shows. It holds the last lists the server sent
 // and the changes it hasn't taken yet (the outbox); the server only ever updates that copy.
-// +/−, typed counts and adds queue; deletes still need the server (they ask first, and are rare).
+// +/−, typed counts (sent as the difference from the count shown, like +/−) and adds queue;
+// deletes still need the server (they ask first, and are rare).
 // Changes go out as they're made, at launch, when the connection comes back, on the 10 s poll, and in a
 // background wake (registerSync) while any wait.
 type Storage = Parameters<Sources['loadStock']>[2];
-// One waiting change, its fields as POST /changes takes them. A store or product this device added
-// offline is named by the change ID that added it, on the device and the server alike, so nothing
-// waiting needs rewriting once the server takes the add. A new kind is one more member here and one
-// more case in the server's applyChange.
-type Queued = { id: string } & (
-  | { kind: 'adjust'; storeId: string; productId: string; delta: number; at?: number } // no `at`: queued before typed counts
-  | { kind: 'setCount'; storeId: string; productId: string; count: number; at: number }
-  | { kind: 'add'; list: List; name: string }
-);
+// One waiting change, its fields as POST /changes takes them. A store or product's ID is the UUID of the
+// change that added it, on the device and the server alike, so nothing waiting needs rewriting once the
+// server takes the add. A new kind is one more member here and one more case in the server's applyChange.
+type Queued = { id: string } & ({ kind: 'adjust'; storeId: string; productId: string; delta: number } | { kind: 'add'; list: List; name: string });
 const errCode = (e: unknown) => (e as { code?: string } | null)?.code;
 // Off the network (no connection, or it timed out), as opposed to an answer the server gave.
 const unreachable = (e: unknown) => ['Network', 'Timeout'].includes((e as { kind?: string } | null)?.kind ?? '');
@@ -113,8 +110,6 @@ const outbox = <T>(storage: Storage, work: (db: Awaited<ReturnType<Storage['sqli
       { sql: 'CREATE TABLE IF NOT EXISTS pending (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, code TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL)' },
       // The last lists the server sent (stores, products, each store's stock), to show while it can't be reached.
       { sql: 'CREATE TABLE IF NOT EXISTS seen (key TEXT PRIMARY KEY, value TEXT NOT NULL)' },
-      // Each store and product this device added: the server's ID for it, and the device's own.
-      { sql: 'CREATE TABLE IF NOT EXISTS own (list TEXT NOT NULL, item_id TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY (list, item_id))' },
     ]);
     // A device that queued taps before `pending` existed keeps them, in order, as adjust changes.
     if ((await db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'outbox'")).rows.length) {
@@ -165,14 +160,13 @@ const withAdds = <T extends { id: string; name: string }>(xs: T[], waiting: Queu
   const adds = waiting.filter((q) => q.kind === 'add' && q.list === list && !xs.some((x) => x.id === q.id));
   return adds.length ? byName([...xs, ...adds.map((q) => ({ ...rest, id: q.id, name: (q as { name: string }).name }) as T)]) : xs;
 };
-// A store's lines with this device's waiting changes on top, in the order they were made: its new
-// products (at 0), taps and typed counts.
+// A store's lines with this device's waiting changes on top: its new products (at 0) and its taps and typed counts.
 const withPending = (lines: Lines, waiting: Queued[], store: string) =>
   withAdds(lines, waiting, 'products', { count: 0 }).map((l) => ({
     ...l,
     count: waiting.reduce(
       (n, q) =>
-        q.kind === 'add' || q.storeId !== store || q.productId !== l.id ? n : q.kind === 'setCount' ? q.count : Math.min(1_000_000, Math.max(0, n + q.delta)),
+        q.kind === 'add' || q.storeId !== store || q.productId !== l.id ? n : Math.min(1_000_000, Math.max(0, n + q.delta)),
       l.count,
     ),
   }));
@@ -182,20 +176,12 @@ const withWaitingTotals = (storage: Storage, waiting: Queued[], items: Result<'l
   Promise.all(
     items.map(async (s) => {
       const mine = waiting.some((q) => (q.kind === 'add' ? q.list === 'products' : q.storeId === s.id));
-      const kept = mine ? await keptLines(storage, s.id) : undefined;
+      const kept = mine ? await recall<Lines>(storage, `stock:${s.id}`) : undefined;
       if (!kept) return s;
       const counts = withPending(kept, waiting, s.id).map((l) => l.count);
       return { ...s, out: counts.filter((n) => n === 0).length, low: counts.filter((n) => n > 0 && n <= LOW).length };
     }),
   );
-// The kept stock list for a store, by this device's IDs.
-const keptLines = async (storage: Storage, store: string) => {
-  const kept = await recall<Lines>(storage, `stock:${store}`);
-  const own = await ownIds(storage, 'products');
-  return kept?.map((l) => ({ ...l, id: own.get(l.id) ?? l.id }));
-};
-const ownIds = async (storage: Storage, list: List) =>
-  new Map(((await outbox(storage, (db) => db.query('SELECT item_id, id FROM own WHERE list = ?', [list])))?.rows ?? []).map(([k, v]) => [String(k), String(v)]));
 
 // Changes whose write hasn't answered yet: the overlay already shows taps and typed counts, so loadStock leaves those out.
 const sending = new Set<string>();
@@ -206,10 +192,10 @@ const queued = async (storage: Storage, team: string): Promise<Queued[]> =>
   );
 const enqueue = (storage: Storage, team: string, { id, kind, ...payload }: Queued) =>
   outbox(storage, (db) => db.execute('INSERT INTO pending (id, code, kind, payload) VALUES (?, ?, ?, ?)', [id, team, kind, JSON.stringify(payload)]));
-type Outcome = { id: string; ok: boolean; error?: string; retry?: boolean; itemId?: number };
+type Outcome = { id: string; ok: boolean; error?: string; retry?: boolean };
 // Sends waiting changes, oldest first, up to 100 a request; each carries its ID, so a resend after a lost
-// reply counts once. A change the server refuses (its store or product was removed) is dropped and its
-// reason returned. It stops, keeping the rest, when the network or the server fails, or at a change
+// reply counts once. A change the server refuses (its store or product was removed, or a name another
+// device already added) is dropped and its reason returned. It stops, keeping the rest, when the network or the server fails, or at a change
 // the server can't take yet (`retry`, such as a kind it doesn't know); then a background sync is asked
 // for, so they go out even if the app isn't opened again.
 async function flush(storage: Storage, team: string): Promise<string> {
@@ -217,23 +203,16 @@ async function flush(storage: Storage, team: string): Promise<string> {
   for (;;) {
     const batch = (await queued(storage, team)).slice(0, 100);
     if (!batch.length) return refused;
-    const sent = Date.now();
     const res = await request(team, '/changes', { method: 'POST', body: JSON.stringify({ changes: batch }) }).catch((e) => {
       if (unreachable(e)) return undefined;
       throw e;
     });
     if (!res?.ok) return retryLater(refused);
-    const body = (await res.json().catch(() => ({}))) as { results?: Outcome[]; now?: unknown };
-    if (Number.isFinite(body.now)) await remember(storage, 'clock', (body.now as number) - (sent + Date.now()) / 2);
+    const body = (await res.json().catch(() => ({}))) as { results?: Outcome[] };
     const outcomes = (body.results ?? []).filter((o) => batch.some((q) => q.id === o.id));
     const done = outcomes.filter((o) => !o.retry);
     for (const o of done) if (!o.ok) refused = o.error ?? 'The server refused a change.';
-    // An add the server took: its row's ID, so the server's lists show under the device's own.
-    const own = done.flatMap((o) => {
-      const q = batch.find((b) => b.id === o.id);
-      return q?.kind === 'add' && o.itemId ? [{ sql: 'INSERT OR REPLACE INTO own VALUES (?, ?, ?)', params: [q.list, String(o.itemId), q.id] }] : [];
-    });
-    if (done.length) await outbox(storage, (db) => db.transaction([...own, ...done.map((o) => ({ sql: 'DELETE FROM pending WHERE id = ?', params: [o.id] }))]));
+    if (done.length) await outbox(storage, (db) => db.transaction(done.map((o) => ({ sql: 'DELETE FROM pending WHERE id = ?', params: [o.id] }))));
     if (done.length < batch.length) return retryLater(refused);
   }
 }
@@ -258,8 +237,6 @@ async function save(storage: Storage, code: string, change: Queued, online: () =
     sending.delete(change.id);
   }
 }
-// Now by the server's clock, as last measured: the time a typed count and a tap are ordered by.
-const now = async (storage: Storage) => Date.now() + Math.round((await recall<number>(storage, 'clock')) ?? 0);
 const post = (code: string, path: string, body: unknown) => write(code, path, { method: 'POST', body: JSON.stringify(body) });
 
 const sources: Sources = {
@@ -279,14 +256,12 @@ const sources: Sources = {
       const dropped = (await flush(storage, code)) || ((await recall<string>(storage, 'dropped')) ?? '');
       if (dropped) await outbox(storage, (db) => db.execute("DELETE FROM seen WHERE key = 'dropped'"));
       const got = await fromDevice(storage, `stock:${store}`, async (timeout) => {
-        const body = (await read(code, `/stores/${encodeURIComponent(store)}/stock`, timeout)) ?? [];
+        const body = (await read(code, `/stores/${encodeURIComponent(store)}/stock?ids=text`, timeout)) ?? [];
         if (!body.every(isLine)) throw new Error('The server returned an invalid stock list.');
-        return body.map((l) => ({ id: String(l.id), name: l.name, count: l.count }));
+        return body.map((l) => ({ id: l.id, name: l.name, count: l.count }));
       });
       const waiting = await queued(storage, code);
-      const own = await ownIds(storage, 'products');
-      const base = got === 'denied' ? [] : got.value.map((l) => ({ ...l, id: own.get(l.id) ?? l.id }));
-      const lines = withPending(base, waiting.filter((q) => q.kind === 'add' || !sending.has(q.id)), store);
+      const lines = withPending(got === 'denied' ? [] : got.value, waiting.filter((q) => q.kind === 'add' || !sending.has(q.id)), store);
       return { store, lines, waiting: waiting.length, offline: got !== 'denied' && got.offline, dropped };
     }),
   // Sends what's waiting, when the connection comes back and in a background wake.
@@ -295,15 +270,11 @@ const sources: Sources = {
     if (refused) await remember(storage, 'dropped', refused);
     return { ok: true, error: '' };
   },
-  adjustStock: async ([code, storeId, productId, delta], _kept, storage) =>
-    save(storage, code, { id: crypto.randomUUID(), kind: 'adjust', storeId, productId, delta, at: await now(storage) }, () =>
-      post(code, '/adjust', { storeId: Number(storeId), productId: Number(productId), delta }),
-    ),
-  // The latest typed count wins on the server, by when it was typed here (see its applyChange).
-  setStock: async ([code, storeId, productId, count], _kept, storage) =>
-    save(storage, code, { id: crypto.randomUUID(), kind: 'setCount', storeId, productId, count, at: await now(storage) }, () =>
-      post(code, '/set', { storeId: Number(storeId), productId: Number(productId), count }),
-    ),
+  // A +/−, or a typed count as its difference from the count shown (app.contract's saveCount), so taps
+  // and counts from several phones add up instead of overwriting each other.
+  adjustStock: ([code, storeId, productId, delta], _kept, storage) =>
+    save(storage, code, { id: crypto.randomUUID(), kind: 'adjust', storeId, productId, delta }, () => post(code, '/adjust', { storeId, productId, delta })),
+  // The new store or product's ID is a UUID made here, which the server keeps.
   addName: async ([code, list, name], _kept, storage) => {
     if (!isList(list)) return { ok: false, error: 'Invalid list.' };
     const id = crypto.randomUUID();
@@ -311,7 +282,7 @@ const sources: Sources = {
     if (list === 'stores') await remember(storage, `stock:${id}`, ((await recall<Item[]>(storage, 'products')) ?? []).map((p) => ({ id: p.id, name: p.name, count: 0 })));
     return save(storage, code, { id, kind: 'add', list, name }, () => post(code, `/${list}`, { name }));
   },
-  // Sent after what's waiting, so the server knows a store or product added here by its ID.
+  // Sent after what's waiting, so a store or product added here is on the server before it's deleted.
   removeName: async ([code, list, id], _kept, storage) => {
     if (!isList(list)) return { ok: false, error: 'Invalid list.' };
     await serial(() => flush(storage, code)).catch(() => '');
@@ -319,7 +290,7 @@ const sources: Sources = {
   },
   // Sign-out: this device keeps nothing of the team's, neither its lists nor its waiting changes.
   clearDevice: async (_args, _kept, storage) => {
-    await outbox(storage, (db) => db.transaction([{ sql: 'DELETE FROM pending' }, { sql: 'DELETE FROM seen' }, { sql: 'DELETE FROM own' }]));
+    await outbox(storage, (db) => db.transaction([{ sql: 'DELETE FROM pending' }, { sql: 'DELETE FROM seen' }]));
     return { ok: true, error: '' };
   },
 };
@@ -333,12 +304,10 @@ export const overlay: Overlay = (source, args, answer, writes) => {
   const shown = answer as StockAnswer;
   let lines = shown.lines;
   for (const w of writes) {
-    if (w.answered || (w.source !== 'adjustStock' && w.source !== 'setStock')) continue;
+    if (w.answered || w.source !== 'adjustStock') continue;
     const [, wStore, product, n] = w.args as [string, string, string, number];
     if (wStore !== store) continue;
-    lines = lines.map((l) =>
-      l.id !== product ? l : { ...l, count: w.source === 'setStock' ? n : Math.min(1_000_000, Math.max(0, l.count + n)) },
-    );
+    lines = lines.map((l) => (l.id !== product ? l : { ...l, count: Math.min(1_000_000, Math.max(0, l.count + n)) }));
   }
   return { ...shown, lines } as never;
 };
