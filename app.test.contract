@@ -104,6 +104,7 @@ test "the store sheet searches and remembers the pick"
   expect text "store-name" == "Downtown"
   expect state picked == "1"
 
+// A store or product added here keeps the ID this device gave it (crypto.randomUUID, seeded in a test drive).
 test "add stores and products, delete a product"
   stored code "test-code"
   clock data
@@ -112,7 +113,7 @@ test "add stores and products, delete a product"
   tap "add-stores"
   clock data
   expect state newStore == ""
-  expect tree has "stores-1"
+  expect tree has "stores-deb201fb-035c-4c32-bbbf-3da08991a485"
   // The same name again, in any case, says so under the field as it's typed, and can't be added.
   type "new-stores" "downtown"
   expect text "add-note-stores" == "“Downtown” is already on the list."
@@ -120,7 +121,7 @@ test "add stores and products, delete a product"
   type "new-stores" key "Enter"
   clock data
   expect state newStore == "downtown"
-  expect tree missing "stores-2"
+  expect state stores.items.length == 1
   type "new-stores" ""
   expect tree missing "add-note-stores"
   tap "tab-products"
@@ -130,63 +131,120 @@ test "add stores and products, delete a product"
   type "new-products" "Decaf"
   type "new-products" key "Enter"
   clock data
-  expect tree has "products-2"
-  tap "products-1-delete"
+  expect tree has "products-da7492b9-2c87-4d41-a6bd-edf369b86abf"
+  tap "products-02e47184-74e9-4153-bcc4-3d9213f0938d-delete"
   clock settle
   tap "remove-confirm"
   clock data
-  expect tree missing "products-1"
+  expect tree missing "products-02e47184-74e9-4153-bcc4-3d9213f0938d"
   tap "tab-stock"
   clock data
-  expect tree missing "line-1"
-  expect tree has "line-2"
+  expect tree missing "line-02e47184-74e9-4153-bcc4-3d9213f0938d"
+  expect tree has "line-da7492b9-2c87-4d41-a6bd-edf369b86abf"
 
-test "a save that fails keeps what was typed and says why"
+// The test drive's crypto.randomUUID is seeded, so the IDs this device gives the product and the store are the same every run.
+test "a store and a product added offline take taps and a typed count, and reach the server once"
   stored code "test-code"
-  clock data
-  tap "tab-products"
-  fail fetch "http://127.0.0.1:8787"
-  type "new-products" "House Blend"
-  tap "add-products"
-  clock data
-  expect state newProduct == "House Blend"
-  expect text "sync-label" == "Not saved"
-  expect text "add-note-products" == "Can’t reach the server. Check your connection and try again."
-  pass fetch "http://127.0.0.1:8787"
-  tap "add-products"
-  clock data
-  expect state newProduct == ""
-  expect tree has "products-1"
-  expect text "sync-label" == "Saved"
   request POST "/stores" {"name": "Downtown"} as test-code
-  tap "tab-stock"
-  clock +10000
-  clock data
-  request DELETE "/products/1" as test-code
-  tap "plus-1"
-  clock data
-  expect text "notice" == "That product or store was removed. The list is up to date now."
-
-test "a typed count that didn't save offers no Undo, and signing out forgets the failure"
-  stored code "test-code"
-  request POST "/stores" {"name": "Airport"} as test-code
-  request POST "/products" {"name": "House Blend"} as test-code
-  request POST "/set" {"storeId": 1, "productId": 1, "count": 12} as test-code
   clock +10000
   clock data
   clock settle
-  expect text "count-1" == "12"
   fail fetch "http://127.0.0.1:8787"
-  type "count-1" "2"
-  type "count-1" key "Tab"
+  tap "tab-products"
+  type "new-products" "Oat milk"
+  tap "add-products"
   clock data
-  expect text "sync-label" == "Not saved"
-  // Undo sends the difference (+10), which on the unchanged 12 would make 22.
-  expect tree missing "undo-toast"
+  expect state newProduct == ""
+  expect state products.items.0.name == "Oat milk"
+  tap "tab-stores"
+  type "new-stores" "Airport"
+  tap "add-stores"
+  clock data
+  expect state stores.items.0.name == "Airport"
+  tap "tab-stock"
+  clock data
+  clock settle
+  // Airport sorts first, so it's the store shown, with the new product at 0.
+  expect text "store-name" == "Airport"
+  expect state stock.lines.0.name == "Oat milk"
+  tap "plus-deb201fb-035c-4c32-bbbf-3da08991a485"
+  tap "plus-deb201fb-035c-4c32-bbbf-3da08991a485"
+  clock data
+  type "count-deb201fb-035c-4c32-bbbf-3da08991a485" "7"
+  type "count-deb201fb-035c-4c32-bbbf-3da08991a485" key "Tab"
+  clock data
+  tap "plus-deb201fb-035c-4c32-bbbf-3da08991a485"
+  clock data
+  expect text "count-deb201fb-035c-4c32-bbbf-3da08991a485" == "8"
+  expect text "sync-label" == "Offline · 6 waiting"
   pass fetch "http://127.0.0.1:8787"
   clock +10000
   clock data
-  expect text "count-1" == "12"
+  clock settle
+  // The server took them in order: the count of 7 replaced the two taps before it, and the one after went on top.
+  expect text "sync-label" == "Saved"
+  expect state current == "02e47184-74e9-4153-bcc4-3d9213f0938d"
+  expect text "count-deb201fb-035c-4c32-bbbf-3da08991a485" == "8"
+  // Another device sees them under the server's IDs.
+  tap "sign-out"
+  clock settle
+  tap "sign-out-confirm"
+  clock data
+  type "code" "test-code"
+  tap "sign-in"
+  clock data
+  clock settle
+  expect text "store-name" == "Airport"
+  expect text "count-1" == "8"
+
+test "waiting changes go out as soon as the connection comes back"
+  stored code "test-code"
+  request POST "/stores" {"name": "Downtown"} as test-code
+  request POST "/products" {"name": "Decaf"} as test-code
+  clock +10000
+  clock data
+  clock settle
+  prefer online false
+  fail fetch "http://127.0.0.1:8787"
+  tap "plus-1"
+  clock data
+  clock settle
+  type "count-1" "5"
+  type "count-1" key "Tab"
+  clock data
+  tap "plus-1"
+  clock data
+  expect text "sync-label" == "Offline · 3 waiting"
+  pass fetch "http://127.0.0.1:8787"
+  prefer online true
+  // Well before the next 10 s poll, and with no tap.
+  clock +1
+  clock data
+  expect text "sync-label" == "Saved"
+  expect text "count-1" == "6"
+  request POST "/adjust" {"storeId": 1, "productId": 1, "delta": 1} as test-code
+  clock +10000
+  clock data
+  expect text "count-1" == "7"
+
+test "a typed count the server refused offers no Undo, and signing out forgets the failure"
+  stored code "test-code"
+  request POST "/stores" {"name": "Airport"} as test-code
+  request POST "/products" {"name": "House Blend"} as test-code
+  request POST "/products" {"name": "Decaf"} as test-code
+  request POST "/set" {"storeId": 1, "productId": 2, "count": 12} as test-code
+  clock +10000
+  clock data
+  clock settle
+  expect text "count-2" == "12"
+  request DELETE "/products/2" as test-code
+  type "count-2" "2"
+  type "count-2" key "Tab"
+  clock data
+  expect text "sync-label" == "Not saved"
+  expect text "notice" == "That product or store was removed. The list is up to date now."
+  // Undo sends the difference, which the server would refuse too.
+  expect tree missing "undo-toast"
   tap "sign-out"
   clock settle
   tap "sign-out-confirm"
@@ -341,10 +399,11 @@ test "text typed while an add saves stays in the field"
   clock data
   tap "tab-products"
   // The server takes House Blend 200 ms later, while Decaf is being typed.
-  answer fetch "http://127.0.0.1:8787/products" method POST with 201 {"ok": true} after 200
+  answer fetch "http://127.0.0.1:8787/changes" method POST with 200 {"results": [{"id": "deb201fb-035c-4c32-bbbf-3da08991a485", "ok": true, "itemId": 1}]} after 200
   type "new-products" "House Blend"
   tap "add-products"
   type "new-products" "Decaf"
   clock +200
   clock data
   expect state newProduct == "Decaf"
+

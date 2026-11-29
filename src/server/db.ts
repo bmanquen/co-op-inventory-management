@@ -22,12 +22,28 @@ export const SCHEMA = [
     PRIMARY KEY (store_id, product_id)
   )`,
   // Each +/− a device queued, by the ID it made: a resend is applied once. Also the stock history.
+  // `at` is when it was tapped (the device's clock, never later than the server's).
   `CREATE TABLE IF NOT EXISTS stock_changes (
     id TEXT PRIMARY KEY,
     store_id INTEGER NOT NULL,
     product_id INTEGER NOT NULL,
     delta INTEGER NOT NULL,
     at INTEGER NOT NULL
+  )`,
+  // Each typed count, by its ID, with when it was typed: the latest one sets the count (see applyChange).
+  `CREATE TABLE IF NOT EXISTS stock_counts (
+    id TEXT PRIMARY KEY,
+    store_id INTEGER NOT NULL,
+    product_id INTEGER NOT NULL,
+    count INTEGER NOT NULL,
+    at INTEGER NOT NULL
+  )`,
+  // A store or product a device added offline, by the ID the device gave it, and the row it became,
+  // so the device's later changes that name it by that ID reach it.
+  `CREATE TABLE IF NOT EXISTS added (
+    id TEXT PRIMARY KEY,
+    list TEXT NOT NULL,
+    item_id INTEGER NOT NULL
   )`,
 ];
 

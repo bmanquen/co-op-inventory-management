@@ -11,6 +11,13 @@ jobs:
         with:
           node-version: lts/*
           cache: npm
+      # package.json takes @exact/background from Exact by path (.exact/checkout), so Exact comes first:
+      # the commit scripts/build-web.sh builds from.
+      - name: Check out Exact
+        run: |
+          git clone -q https://github.com/expo/exact.git ../exact
+          git -C ../exact checkout -q "$(sed -n 's/^EXACT_COMMIT=//p' scripts/build-web.sh)"
+          mkdir -p .exact && ln -s "$PWD/../exact" .exact/checkout
       - run: npm ci
       - name: Typecheck
         run: npx tsc --noEmit

@@ -44,4 +44,4 @@ The app is in Play internal testing (1.0.0 (1)). With the Android SDK (platform 
 
 ## Local development
 
-Clone https://github.com/expo/exact beside this repo and run `bun scripts/exact.mjs setup` there once, then `npm install` here. See `AGENTS.md` for the commands: `bun server.ts` (the same API handler, on Turso or a scratch database), `bun exact.mjs web` (the app), `bun exact.mjs test web` (the app's tests) and `bun test tools/` (the API's own tests).
+Clone https://github.com/expo/exact beside this repo and run `bun scripts/exact.mjs setup` there once, then `bun exact.mjs --help` and `npm install` here (package.json takes `@exact/background` from that checkout, through `.exact/checkout`). See `AGENTS.md` for the commands: `bun server.ts` (the same API handler, on Turso or a scratch database), `bun exact.mjs web` (the app), `bun exact.mjs test web` (the app's tests) and `bun test tools/` (the API's own tests).
