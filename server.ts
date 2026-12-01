@@ -4,8 +4,7 @@
 // `test` and `verify` set DB to a scratch file instead, so tests never touch Turso.
 import { createClient } from '@libsql/client';
 import { handle } from './src/server/api.ts';
-import { SCHEMA } from './src/server/db.ts';
-import { API } from './app.ts';
+import { migrate } from './src/server/db.ts';
 
 const db = process.env.DB
   ? createClient({ url: `file:${process.env.DB}` })
@@ -19,8 +18,8 @@ const db = process.env.DB
 const TEAM_CODE = process.env.DB ? 'test-code' : process.env.TEAM_CODE;
 if (!TEAM_CODE) throw new Error('Set TEAM_CODE before starting server.ts');
 
-await db.batch(SCHEMA, 'write');
+await migrate(db);
 
-const { hostname, port } = new URL(API);
-Bun.serve({ hostname, port: Number(port), fetch: (req) => handle(req, db, TEAM_CODE) });
-console.log(`server.ts: ${API}`);
+// app.ts's local API address (its default). Not imported: app.ts imports Exact's modules, which only Exact's build reads.
+Bun.serve({ hostname: '127.0.0.1', port: 8787, fetch: (req) => handle(req, db, TEAM_CODE) });
+console.log('server.ts: http://127.0.0.1:8787');

@@ -2,6 +2,7 @@
 // laid out as a web app: tabs across the top, a readable centred width, a store dropdown.
 // Data comes from server.ts (Turso), behind a shared team code.
 use EmptyState from "exact:content"
+use sync, SyncEvent from "@exact/background"
 
 routes nav
   tab stock "/"
@@ -47,10 +48,10 @@ shape Stock
   // Which store these lines are for: retained lines from another store stay hidden while it loads.
   store: string
   lines: Line[]
-  // +/− taps saved on this device that the server hasn't taken yet, and whether the server was unreachable.
+  // Changes saved on this device that the server hasn't taken yet, and whether the server was unreachable.
   waiting: number
   offline: bool
-  // Why the server refused a waiting tap this load dropped, else "".
+  // Why the server refused a waiting change this load (or a background send) dropped, else "".
   dropped: string
 
 // Which host draws the app: the store picker is a dropdown on the web and a sheet on phones.
@@ -60,6 +61,8 @@ shape Host
 // Android's top app bar has no item for a readout (role="status"), so there the header stays in the page.
 shape Page
   platform: string
+  // Waiting changes go out when this turns true.
+  onLine: bool
 
 shape Reply
   ok: bool
@@ -112,6 +115,8 @@ component App
   mutation added as shape Reply refreshes stores, products, stock then afterAdd
   mutation removed as shape Reply refreshes stores, products, stock
   mutation cleared as shape Reply
+  // Waiting changes sent in the background; a refusal shows through stock.dropped.
+  mutation synced as shape Reply refreshes stock, stores, products
 
   // A saved code the server no longer accepts sends the person back to sign in.
   derive denied = stores.code == code and stores.denied
@@ -138,8 +143,11 @@ component App
   // Other people's changes arrive by polling, every 10 s as in the React Native app.
   task poll mount
     every(10000, pull)
-  // Undo is offered only once the typed count is saved: it sends the difference, which on a count
-  // the server never took (offline, refused) or hasn't taken yet would change the real count.
+  // Waiting changes go out at launch and as soon as the connection comes back, not at the next poll.
+  task resend when page.onLine and signedIn
+    after(1, sendWaiting)
+  // Undo is offered only once the typed count is saved, on this device at least: it sends the difference,
+  // which on a count the server refused or hasn't taken yet would change the real count.
   derive canUndo = undoShown and not pending(counted) and replyError(counted) == ""
   task hideUndo when undoShown
     after(4000, dismissUndo)
@@ -148,6 +156,11 @@ component App
     refresh stores
     refresh products
     refresh stock
+  action sendWaiting
+    send synced = sendWaiting(code)
+  // A background sync wake (app.ts registers one while changes wait): send them, even with no window.
+  action outboxDue(tag: string, e: SyncEvent)
+    send synced = sendWaiting(code)
   action tab(name: string)
     nav = select(nav, name)
   action follow(url: string)
@@ -212,7 +225,8 @@ component App
       let n = match parseNumber(countDraft) { case some(x) => min(1000000, max(0, floor(x))), case none => 0 }
       countId = ""
       if n != before
-        send counted = setStock(code, current, id, n)
+        // Sent as the difference from the count shown, as +/− are, so a tap someone else made meanwhile stays.
+        send counted = adjustStock(code, current, id, n - before)
         lastWrite = "counted"
         undoStore = current
         undoProduct = id
@@ -261,7 +275,7 @@ component App
   view
     // navigationBack names the sheet's close button: a swipe down presses it.
     // Android otherwise draws white status-bar icons over the white header (seen on a Pixel 7, API 33).
-    main navigationKey=`${top(nav).id}` navigationBack="close" navigate=follow testId="app" width="100%" height="100%"
+    main navigationKey=`${top(nav).id}` navigationBack="close" navigate=follow sync=outboxDue testId="app" width="100%" height="100%"
       display="flex" flex-direction="column" color-scheme="light" background-color="surface" status-bar-style=(android ? "dark-content" : "auto")
       // The tabs stay in the tree while signed out, hidden, so the routes keep their panels.
       column flex=1 min-height=0 position="relative" display=(signedIn ? "flex" : "none")

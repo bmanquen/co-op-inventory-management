@@ -44,8 +44,9 @@ plus a small Expo project that only hosts it:
 - `scripts/build-web.sh`: builds the app into `public/`, which `expo export` ships beside `/api`.
 
 Exact is not on npm: clone https://github.com/expo/exact, run `bun scripts/exact.mjs setup` there once,
-and `exact.mjs` finds it beside this repository or through `EXACT=<checkout>`. Run `npm install` for
-`server.ts`'s database client.
+and `exact.mjs` finds it beside this repository or through `EXACT=<checkout>`. Then run `bun exact.mjs --help`
+(it links `.exact/checkout`) before `npm install`: package.json takes `@exact/background` from that checkout by path,
+and the database client `server.ts` uses from npm.
 
 - `TURSO_DATABASE_URL=… TURSO_AUTH_TOKEN=… TEAM_CODE=… bun server.ts`: the API on 127.0.0.1:8787, on Turso.
   Every request needs `Authorization: Bearer <team code>`.
