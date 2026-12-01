@@ -228,17 +228,24 @@ test "waiting changes go out as soon as the connection comes back"
 
 test "a name someone else added while this device was offline is refused and says why"
   stored code "test-code"
+  request POST "/stores" {"name": "Downtown"} as test-code
+  clock +10000
   clock data
+  clock settle
   tap "tab-products"
   fail fetch "http://127.0.0.1:8787"
   type "new-products" "Decaf"
   tap "add-products"
   clock data
   expect state products.items.0.name == "Decaf"
-  request POST "/products" {"name": "decaf"} as test-code
-  request POST "/stores" {"name": "Downtown"} as test-code
-  pass fetch "http://127.0.0.1:8787"
+  // A tap on it waits too; the server refuses it after the add, but the add's reason is the one shown.
   tap "tab-stock"
+  clock data
+  clock settle
+  tap "plus-deb201fb-035c-4c32-bbbf-3da08991a485"
+  clock data
+  request POST "/products" {"name": "decaf"} as test-code
+  pass fetch "http://127.0.0.1:8787"
   clock +10000
   clock data
   clock settle

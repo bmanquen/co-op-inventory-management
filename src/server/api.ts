@@ -23,6 +23,7 @@ const forOld = <T extends { id: unknown }>(rows: T[], old: boolean) =>
   old ? rows.filter((r) => /^\d+$/.test(String(r.id))).map((r) => ({ ...r, id: Number(r.id) })) : rows.map((r) => ({ ...r, id: String(r.id) }));
 
 // Each name with how many products are out (0) and low (1–3) there; products answer 0 for both.
+// Old builds' totals count only the products they see.
 const names = async (db: Client, list: List, old: boolean) =>
   forOld(
     (
@@ -31,7 +32,7 @@ const names = async (db: Client, list: List, old: boolean) =>
           ? `SELECT s.id, s.name,
                coalesce(sum(p.id IS NOT NULL AND coalesce(st.count, 0) = 0), 0) AS out,
                coalesce(sum(p.id IS NOT NULL AND coalesce(st.count, 0) BETWEEN 1 AND ${LOW}), 0) AS low
-             FROM stores s LEFT JOIN products p ON 1 LEFT JOIN stock st ON st.store_id = s.id AND st.product_id = p.id
+             FROM stores s LEFT JOIN products p ON ${old ? "p.id NOT GLOB '*[^0-9]*'" : '1'} LEFT JOIN stock st ON st.store_id = s.id AND st.product_id = p.id
              GROUP BY s.id ORDER BY s.name`
           : 'SELECT id, name, 0 AS out, 0 AS low FROM products ORDER BY name',
       )
@@ -72,7 +73,9 @@ async function applyChange(db: Client, c: Record<string, unknown>): Promise<Appl
     // Named as it's stored ("Downtown"), not as typed ("downtown"), so people see which row matches.
     const same = await db.execute({ sql: `SELECT id, name FROM ${list} WHERE id = ?1 OR lower(name) = lower(?2) ORDER BY id = ?1 DESC LIMIT 1`, args: [id, name] });
     const row = same.rows[0];
-    return row && String(row.id) === id ? { r: 'applied' } : { r: 'refused', error: taken(String(row?.name ?? name)) };
+    // A resend of this add, not another row that happens to have its ID.
+    if (row && String(row.id) === id) return String(row.name).toLowerCase() === name.toLowerCase() ? { r: 'applied' } : { r: 'refused', error: INVALID };
+    return { r: 'refused', error: taken(String(row?.name ?? name)) };
   }
   if (c.kind !== 'adjust') return { r: 'unknown' };
   const [storeId, productId, { delta }] = [keyOf(c.storeId), keyOf(c.productId), c];
@@ -115,14 +118,17 @@ export async function handle(req: Request, db: Client, teamCode: string): Promis
     case 'GET :list':
       return send(await names(db, list as List, old));
     // An add from a build already on a phone, which has no ID of its own: the next number.
-    // shortcut: a deleted highest number is used again; only old builds add this way.
+    // Numbered above every number used, deleted ones too (`retired`): a tap still waiting for a deleted
+    // store or product would otherwise land on the new one that took its number.
     case 'POST :list': {
       const name = typeof body.name === 'string' ? body.name.trim() : '';
       if (!name || name.length > 100) return send({ error: 'Enter a name of up to 100 characters.' }, 400);
       const res = await db.execute({
-        sql: `INSERT INTO ${list} (id, name) SELECT (SELECT coalesce(max(CAST(id AS INTEGER)), 0) + 1 FROM ${list} WHERE id NOT GLOB '*[^0-9]*'), ?1
+        sql: `INSERT INTO ${list} (id, name) SELECT 1 + max(
+                (SELECT coalesce(max(CAST(id AS INTEGER)), 0) FROM ${list} WHERE id NOT GLOB '*[^0-9]*'),
+                (SELECT coalesce(max(n), 0) FROM retired WHERE list = ?2)), ?1
               WHERE NOT EXISTS (SELECT 1 FROM ${list} WHERE lower(name) = lower(?1))`,
-        args: [name],
+        args: [name, list],
       });
       if (res.rowsAffected === 0) {
         const same = await db.execute({ sql: `SELECT name FROM ${list} WHERE lower(name) = lower(?) LIMIT 1`, args: [name] });
@@ -136,6 +142,8 @@ export async function handle(req: Request, db: Client, teamCode: string): Promis
       await db.batch(
         [
           { sql: `DELETE FROM ${list} WHERE id = ?`, args: [id] },
+          // Keeps the highest number deleted, so an old build's add never takes it again.
+          { sql: `INSERT INTO retired SELECT ?1, CAST(?2 AS INTEGER) WHERE ?2 NOT GLOB '*[^0-9]*' ON CONFLICT DO UPDATE SET n = max(n, excluded.n)`, args: [list, id] },
           { sql: `DELETE FROM stock WHERE ${list === 'stores' ? 'store_id' : 'product_id'} = ?`, args: [id] },
         ],
         'write',

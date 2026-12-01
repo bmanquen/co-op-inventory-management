@@ -120,6 +120,32 @@ test('a store or product added on a phone keeps its UUID, and a name already on 
   expect(await json('GET', `/stores/${st}/stock?ids=text`)).toEqual([{ id: '1', name: 'Decaf', count: 3 }]);
 });
 
+test('a deleted number is never reused, so a late tap for it never lands on another item', async () => {
+  await call('POST', '/stores', { name: 'Downtown' });
+  await call('POST', '/products', { name: 'Decaf' });
+  await call('POST', '/products', { name: 'Oat milk' });
+  await call('DELETE', '/products/2');
+  await call('POST', '/products', { name: 'Chai' });
+  expect(await json('GET', '/products')).toEqual([
+    { id: 3, name: 'Chai', out: 0, low: 0 },
+    { id: 1, name: 'Decaf', out: 0, low: 0 },
+  ]);
+  // A tap queued for Oat milk before it was deleted arrives late: refused, and Chai stays at 0.
+  expect((await call('POST', '/adjust', { storeId: 1, productId: 2, delta: 5, changeId: 'late-1' })).status).toBe(409);
+  expect(await json('GET', '/stores/1/stock')).toEqual([
+    { id: 3, name: 'Chai', count: 0 },
+    { id: 1, name: 'Decaf', count: 0 },
+  ]);
+  // An add whose ID is another row's is refused, not taken as a resend of it.
+  expect((await json('POST', '/changes', { changes: [{ id: '1', kind: 'add', list: 'products', name: 'Brand new' }] })).results).toEqual([
+    { id: '1', ok: false, error: 'Invalid request.' },
+  ]);
+  // Old builds' store totals count only the products they see: Decaf and Chai, not a phone-added Mocha.
+  await json('POST', '/changes', { changes: [{ id: 'u-1', kind: 'add', list: 'products', name: 'Mocha' }] });
+  expect(await json('GET', '/stores')).toEqual([{ id: 1, name: 'Downtown', out: 2, low: 0 }]);
+  expect(await json('GET', '/stores?ids=text')).toEqual([{ id: '1', name: 'Downtown', out: 3, low: 0 }]);
+});
+
 test('a database from before text IDs keeps its rows, numbered as before', async () => {
   db = createClient({ url: ':memory:' });
   await db.batch(
@@ -127,7 +153,8 @@ test('a database from before text IDs keeps its rows, numbered as before', async
       'CREATE TABLE products (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL)',
       'CREATE TABLE stores (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL)',
       'CREATE TABLE stock (store_id INTEGER NOT NULL, product_id INTEGER NOT NULL, count INTEGER NOT NULL CHECK (count >= 0), PRIMARY KEY (store_id, product_id))',
-      "INSERT INTO stores (name) VALUES ('Downtown'), ('Airport')",
+      "INSERT INTO stores (name) VALUES ('Downtown'), ('Airport'), ('Closed')",
+      "DELETE FROM stores WHERE name = 'Closed'",
       "INSERT INTO products (name) VALUES ('Decaf')",
       'INSERT INTO stock VALUES (2, 1, 4)',
     ],
@@ -143,7 +170,8 @@ test('a database from before text IDs keeps its rows, numbered as before', async
   ]);
   expect((await db.execute("SELECT typeof(store_id) AS t, count FROM stock")).rows.map((r) => [r.t, r.count])).toEqual([['text', 5]]);
   expect((await call('POST', '/stores', { name: 'Uptown' })).status).toBe(201);
-  expect((await db.execute("SELECT id FROM stores WHERE name = 'Uptown'")).rows[0].id).toBe('3');
+  // Store 3 was deleted before the move, so it's never handed out again.
+  expect((await db.execute("SELECT id FROM stores WHERE name = 'Uptown'")).rows[0].id).toBe('4');
 });
 
 test('a count for a removed store is refused, and removing a store removes its counts', async () => {

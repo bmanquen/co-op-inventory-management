@@ -211,7 +211,8 @@ async function flush(storage: Storage, team: string): Promise<string> {
     const body = (await res.json().catch(() => ({}))) as { results?: Outcome[] };
     const outcomes = (body.results ?? []).filter((o) => batch.some((q) => q.id === o.id));
     const done = outcomes.filter((o) => !o.retry);
-    for (const o of done) if (!o.ok) refused = o.error ?? 'The server refused a change.';
+    // The first refusal explains the ones after it (taps on a refused add), so it's the one shown.
+    for (const o of done) if (!o.ok) refused ||= o.error ?? 'The server refused a change.';
     if (done.length) await outbox(storage, (db) => db.transaction(done.map((o) => ({ sql: 'DELETE FROM pending WHERE id = ?', params: [o.id] }))));
     if (done.length < batch.length) return retryLater(refused);
   }

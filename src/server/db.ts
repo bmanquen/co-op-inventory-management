@@ -20,6 +20,8 @@ const TABLES: Record<string, string> = {
   // Each +/− (and typed count, sent as its difference) a device queued, by the ID it made: a resend is
   // applied once. Also the stock history; `at` is when the server took it.
   stock_changes: 'id TEXT PRIMARY KEY, store_id TEXT NOT NULL, product_id TEXT NOT NULL, delta INTEGER NOT NULL, at INTEGER NOT NULL',
+  // The highest number each list has deleted, so an old build's add (numbered) never reuses it.
+  retired: 'list TEXT PRIMARY KEY, n INTEGER NOT NULL',
 };
 export const SCHEMA = Object.entries(TABLES).map(([t, cols]) => `CREATE TABLE IF NOT EXISTS ${t} (${cols})`);
 
@@ -30,9 +32,12 @@ export async function migrate(db: { batch: Client['batch']; execute: Client['exe
   await db.batch(SCHEMA, 'write');
   const old = [];
   for (const [t, cols] of Object.entries(TABLES)) {
+    if (t === 'retired') continue;
     const key = t === 'products' || t === 'stores' ? 'id' : 'store_id';
     const rs = await db.execute({ sql: `SELECT type FROM pragma_table_info('${t}') WHERE name = ?`, args: [key] });
     if (String(rs.rows[0]?.type).toUpperCase() !== 'INTEGER') continue;
+    // AUTOINCREMENT's high-water mark goes with the table: keep it, so a deleted number stays retired.
+    if (t === 'products' || t === 'stores') old.push(`INSERT INTO retired SELECT name, seq FROM sqlite_sequence WHERE name = '${t}' ON CONFLICT DO UPDATE SET n = max(n, excluded.n)`);
     old.push(`CREATE TABLE ${t}_text (${cols})`, `INSERT INTO ${t}_text SELECT * FROM ${t}`, `DROP TABLE ${t}`, `ALTER TABLE ${t}_text RENAME TO ${t}`);
   }
   if (old.length) await db.batch(old, 'write');
