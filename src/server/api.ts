@@ -97,12 +97,62 @@ async function applyChange(db: Client, c: Record<string, unknown>): Promise<Appl
   return seen.rows.length ? { r: 'applied' } : { r: 'refused', error: REMOVED };
 }
 
+// Read-only: the store's locations, items (names, SKUs, barcodes), stock, and sales. No _WRITE scope.
+const SQUARE_SCOPES = 'MERCHANT_PROFILE_READ ITEMS_READ INVENTORY_READ ORDERS_READ';
+const page = (message: string, status = 200, headers: Record<string, string> = {}) =>
+  new Response(`<!doctype html><meta name="viewport" content="width=device-width"><title>Co-op Inventory</title><p style="font:20px system-ui;margin:2em">${message}</p>`, {
+    status,
+    headers: { 'content-type': 'text/html; charset=utf-8', ...headers },
+  });
+
+// A store owner approves read-only Square access in their own browser, so no team code here.
+// GET /square/connect is the approve link: it sends them to Square with a random `state`, kept in a
+// cookie. Square sends them back to GET /square/callback (the Redirect URL set in Square's Developer
+// Console) with a one-time code, which is swapped for tokens while it's still valid (minutes).
+// SQUARE_APP_ID and SQUARE_APP_SECRET come from that console; SQUARE_ENV=sandbox uses Square's test site.
+// shortcut: anyone with the link can connect their own Square account, which only adds a row nobody
+// reads yet; check merchants against the stores list once sales sync reads this table.
+async function square(req: Request, path: string, db: Client): Promise<Response> {
+  const [appId, secret] = [process.env.SQUARE_APP_ID, process.env.SQUARE_APP_SECRET];
+  if (!appId || !secret) return page('Square isn’t set up on this server yet.', 500);
+  const host = process.env.SQUARE_ENV === 'sandbox' ? 'https://connect.squareupsandbox.com' : 'https://connect.squareup.com';
+  if (path === '/square/connect') {
+    const state = crypto.randomUUID();
+    // session=false makes the owner sign in, so they approve with the right Square account.
+    const to = `${host}/oauth2/authorize?${new URLSearchParams({ client_id: appId, scope: SQUARE_SCOPES, session: 'false', state })}`;
+    return new Response(null, { status: 302, headers: { location: to, 'set-cookie': `square_state=${state}; Path=/; Max-Age=900; HttpOnly; Secure; SameSite=Lax` } });
+  }
+  const q = new URL(req.url).searchParams;
+  const clear = { 'set-cookie': 'square_state=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax' };
+  if (q.get('error')) return page('Square access wasn’t approved, so nothing was connected. You can close this page.', 200, clear);
+  const state = req.headers.get('cookie')?.match(/(?:^|;\s*)square_state=([\w-]+)/)?.[1];
+  const code = q.get('code');
+  // Only the browser that opened the approve link gets this far, so nobody can slip in another account's code.
+  if (!code || !state || q.get('state') !== state) return page('This approval link expired. Open the approve link again.', 400, clear);
+  const res = await fetch(`${host}/oauth2/token`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ client_id: appId, client_secret: secret, code, grant_type: 'authorization_code' }),
+  });
+  const t = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  const fields = [t.merchant_id, t.access_token, t.refresh_token, t.expires_at];
+  if (!res.ok || !fields.every((f) => typeof f === 'string' && f)) return page('Square didn’t accept the approval. Open the approve link again.', 502, clear);
+  // Approving again (or from the other store on the same account) replaces the tokens.
+  await db.execute({
+    sql: `INSERT INTO square_connections VALUES (?1, ?2, ?3, ?4, ?5)
+          ON CONFLICT (merchant_id) DO UPDATE SET access_token = ?2, refresh_token = ?3, expires_at = ?4, connected_at = ?5`,
+    args: [...(fields as string[]), Date.now()],
+  });
+  return page('Connected. Co-op Inventory can now read this store’s sales, and never changes anything in Square. You can close this page.', 200, clear);
+}
+
 // `teamCode` is the one code every device signs in with, sent as `Authorization: Bearer <code>`.
 export async function handle(req: Request, db: Client, teamCode: string): Promise<Response> {
   if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
   // Expo Hosting mounts the API at /api; the local server at the root.
   const path = new URL(req.url).pathname.replace(/^\/api(?=\/)/, '');
   if (path === '/health') return new Response('ok');
+  if (req.method === 'GET' && (path === '/square/connect' || path === '/square/callback')) return square(req, path, db);
   const given = req.headers.get('authorization')?.replace(/^Bearer /, '') ?? '';
   if (!timingSafeEqual(sha(given), sha(teamCode))) return send({ error: 'Wrong team code.' }, 401);
 

@@ -201,3 +201,36 @@ test('bad input is refused', async () => {
   expect((await call('POST', '/changes', { changes: [{ id: 'c9', kind: 'adjust', storeId: 1, productId: 1, delta: 1.5 }] })).status).toBe(200);
   expect((await call('GET', '/nowhere')).status).toBe(404);
 });
+
+test('a store owner approves read-only Square access, and only their own browser can finish it', async () => {
+  Object.assign(process.env, { SQUARE_APP_ID: 'app', SQUARE_APP_SECRET: 'secret', SQUARE_ENV: '' });
+  const get = (path: string, cookie = '') => handle(new Request(`http://x/api${path}`, { headers: { cookie } }), db, 'team');
+  const start = await get('/square/connect');
+  expect(start.status).toBe(302);
+  const to = new URL(start.headers.get('location')!);
+  expect(to.origin + to.pathname).toBe('https://connect.squareup.com/oauth2/authorize');
+  expect(to.searchParams.get('scope')!.split(' ').every((s) => s.endsWith('_READ'))).toBe(true);
+  const state = to.searchParams.get('state')!;
+  expect(start.headers.get('set-cookie')).toContain(`square_state=${state};`);
+
+  const sent: unknown[] = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (_url: string, init: RequestInit) => {
+    sent.push(JSON.parse(String(init.body)));
+    return Response.json({ merchant_id: 'M1', access_token: 'a1', refresh_token: 'r1', expires_at: '2027-01-02T00:00:00Z' });
+  }) as typeof fetch;
+  try {
+    // A code arriving without the cookie, or with another state, is refused before asking Square.
+    expect((await get(`/square/callback?code=c&state=${state}`)).status).toBe(400);
+    expect((await get('/square/callback?code=c&state=other', `square_state=${state}`)).status).toBe(400);
+    expect((await get('/square/callback?error=access_denied', `square_state=${state}`)).status).toBe(200);
+    expect(sent).toEqual([]);
+    const done = await get(`/square/callback?code=c&state=${state}`, `a=b; square_state=${state}`);
+    expect(done.status).toBe(200);
+    expect(sent).toEqual([{ client_id: 'app', client_secret: 'secret', code: 'c', grant_type: 'authorization_code' }]);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  const rows = (await db.execute('SELECT merchant_id, access_token, refresh_token FROM square_connections')).rows.map((r) => [r.merchant_id, r.access_token, r.refresh_token]);
+  expect(rows).toEqual([['M1', 'a1', 'r1']]);
+});
