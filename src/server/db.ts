@@ -22,6 +22,9 @@ const TABLES: Record<string, string> = {
   stock_changes: 'id TEXT PRIMARY KEY, store_id TEXT NOT NULL, product_id TEXT NOT NULL, delta INTEGER NOT NULL, at INTEGER NOT NULL',
   // The highest number each list has deleted, so an old build's add (numbered) never reuses it.
   retired: 'list TEXT PRIMARY KEY, n INTEGER NOT NULL',
+  // One row per approved Square account.
+  // shortcut: tokens are unencrypted; encrypt them before more stores connect.
+  square_connections: 'merchant_id TEXT PRIMARY KEY, access_token TEXT NOT NULL, refresh_token TEXT NOT NULL, expires_at TEXT NOT NULL, connected_at INTEGER NOT NULL',
 };
 export const SCHEMA = Object.entries(TABLES).map(([t, cols]) => `CREATE TABLE IF NOT EXISTS ${t} (${cols})`);
 

@@ -97,12 +97,63 @@ async function applyChange(db: Client, c: Record<string, unknown>): Promise<Appl
   return seen.rows.length ? { r: 'applied' } : { r: 'refused', error: REMOVED };
 }
 
+// Read-only on purpose: no _WRITE scope.
+const SQUARE_SCOPES = 'MERCHANT_PROFILE_READ ITEMS_READ INVENTORY_READ ORDERS_READ';
+const page = (message: string, status = 200, headers: Record<string, string> = {}) =>
+  new Response(`<!doctype html><meta name="viewport" content="width=device-width"><title>Consign</title><p style="font:20px system-ui;margin:2em">${message}</p>`, {
+    status,
+    headers: { 'content-type': 'text/html; charset=utf-8', ...headers },
+  });
+
+// Square OAuth: /square/connect is the approve link, /square/callback its Redirect URL. No team code,
+// because the store owner opens them.
+// shortcut: any Square account can connect; check merchants against stores once sales sync reads them.
+async function square(req: Request, path: string, db: Client): Promise<Response> {
+  const [appId, secret] = [process.env.SQUARE_APP_ID, process.env.SQUARE_APP_SECRET];
+  if (!appId || !secret) return page('Square isn’t set up on this server yet.', 500);
+  const host = process.env.SQUARE_ENV === 'sandbox' ? 'https://connect.squareupsandbox.com' : 'https://connect.squareup.com';
+  if (path === '/square/connect') {
+    const state = crypto.randomUUID();
+    // session=false makes the owner sign in, so they pick the right account.
+    const to = `${host}/oauth2/authorize?${new URLSearchParams({ client_id: appId, scope: SQUARE_SCOPES, session: 'false', state })}`;
+    return new Response(null, { status: 302, headers: { location: to, 'set-cookie': `square_state=${state}; Path=/; Max-Age=900; HttpOnly; Secure; SameSite=Lax` } });
+  }
+  const q = new URL(req.url).searchParams;
+  const clear = { 'set-cookie': 'square_state=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax' };
+  if (q.get('error')) return page('Square access wasn’t approved, so nothing was connected. You can close this page.', 200, clear);
+  const state = req.headers.get('cookie')?.match(/(?:^|;\s*)square_state=([\w-]+)/)?.[1];
+  const code = q.get('code');
+  // The state cookie ties the code to the browser that opened the link (CSRF).
+  if (!code || !state || q.get('state') !== state) return page('This approval link expired. Open the approve link again.', 400, clear);
+  const failed = () => page('Square didn’t accept the approval. Open the approve link again.', 502, clear);
+  try {
+    const res = await fetch(`${host}/oauth2/token`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ client_id: appId, client_secret: secret, code, grant_type: 'authorization_code' }),
+    });
+    const t = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    const fields = [t.merchant_id, t.access_token, t.refresh_token, t.expires_at];
+    if (!res.ok || !fields.every((f) => typeof f === 'string' && f)) return failed();
+    // Approving again replaces the tokens.
+    await db.execute({
+      sql: `INSERT INTO square_connections VALUES (?1, ?2, ?3, ?4, ?5)
+            ON CONFLICT (merchant_id) DO UPDATE SET access_token = ?2, refresh_token = ?3, expires_at = ?4, connected_at = ?5`,
+      args: [...(fields as string[]), Date.now()],
+    });
+  } catch {
+    return failed();
+  }
+  return page('Connected. Consign can now read this store’s sales, and never changes anything in Square. You can close this page.', 200, clear);
+}
+
 // `teamCode` is the one code every device signs in with, sent as `Authorization: Bearer <code>`.
 export async function handle(req: Request, db: Client, teamCode: string): Promise<Response> {
   if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
   // Expo Hosting mounts the API at /api; the local server at the root.
   const path = new URL(req.url).pathname.replace(/^\/api(?=\/)/, '');
   if (path === '/health') return new Response('ok');
+  if (req.method === 'GET' && (path === '/square/connect' || path === '/square/callback')) return square(req, path, db);
   const given = req.headers.get('authorization')?.replace(/^Bearer /, '') ?? '';
   if (!timingSafeEqual(sha(given), sha(teamCode))) return send({ error: 'Wrong team code.' }, 401);
 
