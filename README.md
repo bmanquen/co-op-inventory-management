@@ -1,6 +1,8 @@
-# Inventory Management
+# Consign
 
 App for tracking coffee product stock at each store. Data lives in Turso; every device signs in with a shared team code.
+
+The app was called Co-op Inventory. Only the name people see changed (`name`, `short_name` and `app.name` in `app.json`). The identifiers keep the old name on purpose: the bundle ID and Android package `dev.offbyonelabs.coopinventory` (fixed once uploaded to TestFlight and Play), the Expo slug `inventory-management` and its EAS project, and the production URL `bmanquen-inventory-management.expo.app`.
 
 ## Deploying (Expo Hosting)
 
