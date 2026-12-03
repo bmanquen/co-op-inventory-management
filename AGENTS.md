@@ -32,7 +32,7 @@ whether notes are sent and whether to keep a diary; under `never`, skip all of t
 
 ## This app
 
-Co-op Inventory: coffee stock at each store, on Turso, with one shared team code for every device.
+Consign (formerly Co-op Inventory): coffee stock at each store, on Turso, with one shared team code for every device.
 The repo root is the Exact app (`app.contract`, `app.ts`, `app.forma`, `app.test.contract`, `app.json`)
 plus a small Expo project that only hosts it:
 

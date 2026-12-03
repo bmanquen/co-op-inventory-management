@@ -23,15 +23,15 @@
     }
   },
   "$schema": ".exact/checkout/scripts/app.schema.json",
-  "name": "Co-op Inventory",
-  "short_name": "Co-op Inventory",
+  "name": "Consign",
+  "short_name": "Consign",
   "version": "1.0.0",
   "id": "dev.offbyonelabs.coopinventory",
   "start_url": "/",
   "display": "standalone",
   "app": {
     "id": "dev.offbyonelabs.coopinventory",
-    "name": "Co-op Inventory"
+    "name": "Consign"
   },
   "env": [
     "API_BASE_URL"
