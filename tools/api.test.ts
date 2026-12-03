@@ -220,11 +220,15 @@ test('a store owner approves read-only Square access, and only their own browser
     return Response.json({ merchant_id: 'M1', access_token: 'a1', refresh_token: 'r1', expires_at: '2027-01-02T00:00:00Z' });
   }) as typeof fetch;
   try {
-    // A code arriving without the cookie, or with another state, is refused before asking Square.
+    // No cookie, a wrong state, or a decline never reaches Square.
     expect((await get(`/square/callback?code=c&state=${state}`)).status).toBe(400);
     expect((await get('/square/callback?code=c&state=other', `square_state=${state}`)).status).toBe(400);
     expect((await get('/square/callback?error=access_denied', `square_state=${state}`)).status).toBe(200);
     expect(sent).toEqual([]);
+    const stub = globalThis.fetch;
+    globalThis.fetch = (() => Promise.reject(new Error('offline'))) as unknown as typeof fetch;
+    expect((await get(`/square/callback?code=c&state=${state}`, `square_state=${state}`)).status).toBe(502);
+    globalThis.fetch = stub;
     const done = await get(`/square/callback?code=c&state=${state}`, `a=b; square_state=${state}`);
     expect(done.status).toBe(200);
     expect(sent).toEqual([{ client_id: 'app', client_secret: 'secret', code: 'c', grant_type: 'authorization_code' }]);
