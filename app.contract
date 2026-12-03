@@ -447,7 +447,7 @@ component App
         column position="absolute" inset=0 display="flex" background-color="surface"
           // A compact sign-in form, centred in the window.
           column flex=1 justify-content="center" width="100%" max-width="24rem" margin="0px auto" box-sizing="border-box" padding="24px"
-            text "Co-op Inventory" role="heading" aria-level=1 font-size="1.5rem" font-weight=700 letter-spacing="-0.01em" color="ink.strong" margin-bottom="4px"
+            text "Consign" role="heading" aria-level=1 font-size="1.5rem" font-weight=700 letter-spacing="-0.01em" color="ink.strong" margin-bottom="4px"
             text "Enter your team code to see store inventory." font-size="0.9375rem" color="ink.muted" margin-bottom="16px"
             // A phone stacks the field over a full-width button, in easy reach of a thumb; the web keeps one row.
             row flex-direction=(host.web ? "row" : "column") gap=(host.web ? "8px" : "12px")
