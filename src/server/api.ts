@@ -114,8 +114,8 @@ async function square(req: Request, path: string, db: Client): Promise<Response>
   const host = process.env.SQUARE_ENV === 'sandbox' ? 'https://connect.squareupsandbox.com' : 'https://connect.squareup.com';
   if (path === '/square/connect') {
     const state = crypto.randomUUID();
-    // session=false makes the owner sign in, so they pick the right account.
-    const to = `${host}/oauth2/authorize?${new URLSearchParams({ client_id: appId, scope: SQUARE_SCOPES, session: 'false', state })}`;
+    // No session=false: Square's emailed sign-in link loses the Allow screen, so owners sign in first.
+    const to = `${host}/oauth2/authorize?${new URLSearchParams({ client_id: appId, scope: SQUARE_SCOPES, state })}`;
     return new Response(null, { status: 302, headers: { location: to, 'set-cookie': `square_state=${state}; Path=/; Max-Age=900; HttpOnly; Secure; SameSite=Lax` } });
   }
   const q = new URL(req.url).searchParams;

@@ -210,6 +210,7 @@ test('a store owner approves read-only Square access, and only their own browser
   const to = new URL(start.headers.get('location')!);
   expect(to.origin + to.pathname).toBe('https://connect.squareup.com/oauth2/authorize');
   expect(to.searchParams.get('scope')!.split(' ').every((s) => s.endsWith('_READ'))).toBe(true);
+  expect(to.searchParams.has('session')).toBe(false);
   const state = to.searchParams.get('state')!;
   expect(start.headers.get('set-cookie')).toContain(`square_state=${state};`);
 
