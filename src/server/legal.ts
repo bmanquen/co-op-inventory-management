@@ -52,6 +52,8 @@ export const terms = page(
 <p>A connection is read-only: Consign never changes anything in Clover or Square. The store owner can remove it at any time from their Clover or Square dashboard. Clover's and Square's own terms still apply to those accounts.</p>
 <h2>No warranty, limited liability</h2>
 <p>Counts and sales in Consign help you keep track; check them against the store's own records before relying on them for payouts or orders. To the extent the law allows, Consign comes with no warranty, and Off By One LLC is not liable for indirect or lost-profit damages from using it.</p>
+<h2>Governing law</h2>
+<p>Off By One LLC is an Oklahoma company. These terms are governed by the laws of the State of Oklahoma, United States, without regard to its conflict-of-law rules.</p>
 <h2>Changes and ending</h2>
 <p>We may update these terms and post the new version here. You can stop using Consign at any time; we may end access for misuse.</p>
 <p>How Consign handles data is in the <a href="/privacy">privacy policy</a>.</p>`,
