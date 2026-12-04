@@ -1,6 +1,6 @@
 // /privacy and /terms: plain pages outside the Exact app, linked from Clover's (and later Square's) app review.
 const UPDATED = 'December 4, 2026';
-const CONTACT = 'bmanquen1993@gmail.com';
+const CONTACT = 'brenden@offbyonelabs.dev';
 
 const page = (title: string, body: string) => () =>
   new Response(
