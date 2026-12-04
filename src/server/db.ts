@@ -25,6 +25,10 @@ const TABLES: Record<string, string> = {
   // One row per approved Square account.
   // shortcut: tokens are unencrypted; encrypt them before more stores connect.
   square_connections: 'merchant_id TEXT PRIMARY KEY, access_token TEXT NOT NULL, refresh_token TEXT NOT NULL, expires_at TEXT NOT NULL, connected_at INTEGER NOT NULL',
+  // One row per approved Clover merchant. `expires_at` is the access token's, in Unix seconds; 0 for a token the
+  // merchant made in their own dashboard (no refresh token), which doesn't expire.
+  // shortcut: tokens are unencrypted; encrypt them before more stores connect.
+  clover_connections: 'merchant_id TEXT PRIMARY KEY, access_token TEXT NOT NULL, refresh_token TEXT NOT NULL, expires_at INTEGER NOT NULL, connected_at INTEGER NOT NULL',
 };
 export const SCHEMA = Object.entries(TABLES).map(([t, cols]) => `CREATE TABLE IF NOT EXISTS ${t} (${cols})`);
 

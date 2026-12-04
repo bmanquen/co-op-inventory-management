@@ -147,6 +147,129 @@ async function square(req: Request, path: string, db: Client): Promise<Response>
   return page('Connected. Consign can now read this store’s sales, and never changes anything in Square. You can close this page.', 200, clear);
 }
 
+// What a store's register shows Consign, in one shape for Clover and Square, so sales sync and matching
+// read the same thing whichever register a store has. Money is in cents (a sale's is its line total before
+// discounts); `at` is milliseconds since 1970.
+export type Register = {
+  categories: { id: string; name: string }[];
+  items: { id: string; name: string; sku: string; barcode: string; cents: number; categoryIds: string[] }[];
+  sales: { orderId: string; at: number; itemId: string; name: string; qty: number; cents: number }[];
+};
+
+const cloverHosts = () =>
+  process.env.CLOVER_ENV === 'sandbox'
+    ? { www: 'https://sandbox.dev.clover.com', api: 'https://apisandbox.dev.clover.com' }
+    : { www: 'https://www.clover.com', api: 'https://api.clover.com' };
+type CloverToken = { access_token: string; refresh_token: string; access_token_expiration: number };
+const isCloverToken = (t: Record<string, unknown>): t is CloverToken =>
+  typeof t.access_token === 'string' && !!t.access_token && typeof t.refresh_token === 'string' && !!t.refresh_token && Number.isSafeInteger(t.access_token_expiration);
+const saveClover = (db: Client, merchantId: string, t: CloverToken) =>
+  db.execute({
+    sql: `INSERT INTO clover_connections VALUES (?1, ?2, ?3, ?4, ?5)
+          ON CONFLICT (merchant_id) DO UPDATE SET access_token = ?2, refresh_token = ?3, expires_at = ?4, connected_at = ?5`,
+    args: [merchantId, t.access_token, t.refresh_token, t.access_token_expiration, Date.now()],
+  });
+const cloverPost = async (path: string, body: Record<string, string>) => {
+  const res = await fetch(cloverHosts().api + path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const t = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  return res.ok && isCloverToken(t) ? t : undefined;
+};
+
+// Clover OAuth (v2, expiring tokens): /clover/connect is the approve link (and the app's Alternate Launch Path),
+// /clover/callback its Site URL. No team code, because the store owner opens them. Read-only is set on the
+// Clover app itself (Merchant, Inventory and Orders: Read), not in this link.
+// shortcut: any Clover merchant can connect; check merchants against stores once sales sync reads them.
+async function clover(req: Request, path: string, db: Client): Promise<Response> {
+  const [appId, secret] = [process.env.CLOVER_APP_ID, process.env.CLOVER_APP_SECRET];
+  if (!appId || !secret) return page('Clover isn’t set up on this server yet.', 500);
+  if (path === '/clover/connect') {
+    const state = crypto.randomUUID();
+    const to = `${cloverHosts().www}/oauth/v2/authorize?${new URLSearchParams({ client_id: appId, response_type: 'code', state })}`;
+    return new Response(null, { status: 302, headers: { location: to, 'set-cookie': `clover_state=${state}; Path=/; Max-Age=900; HttpOnly; Secure; SameSite=Lax` } });
+  }
+  const q = new URL(req.url).searchParams;
+  const clear = { 'set-cookie': 'clover_state=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax' };
+  if (q.get('error')) return page('Clover access wasn’t approved, so nothing was connected. You can close this page.', 200, clear);
+  const state = req.headers.get('cookie')?.match(/(?:^|;\s*)clover_state=([\w-]+)/)?.[1];
+  const [code, merchantId] = [q.get('code'), q.get('merchant_id')];
+  // The state cookie ties the code to the browser that opened the link (CSRF).
+  if (!code || !isKey(merchantId) || !state || q.get('state') !== state) return page('This approval link expired. Open the approve link again.', 400, clear);
+  const failed = () => page('Clover didn’t accept the approval. Open the approve link again.', 502, clear);
+  try {
+    const t = await cloverPost('/oauth/v2/token', { client_id: appId, client_secret: secret, code });
+    if (!t) return failed();
+    // merchant_id is only a URL parameter: keep the token under it only if the token opens that merchant.
+    const m = await fetch(`${cloverHosts().api}/v3/merchants/${merchantId}`, { headers: { authorization: `Bearer ${t.access_token}` } });
+    if (!m.ok) return failed();
+    // Approving again replaces the tokens.
+    await saveClover(db, merchantId, t);
+  } catch {
+    return failed();
+  }
+  return page('Connected. Consign can now read this store’s items and sales, and never changes anything in Clover. You can close this page.', 200, clear);
+}
+
+// A merchant's access token, refreshed first when it expires within a minute; undefined when not connected.
+// shortcut: two reads refreshing at once both spend the single-use refresh token and one fails; serialize refreshes when sales sync runs on a schedule.
+async function cloverToken(db: Client, merchantId: string) {
+  const row = (await db.execute({ sql: 'SELECT access_token, refresh_token, expires_at FROM clover_connections WHERE merchant_id = ?', args: [merchantId] })).rows[0];
+  if (!row) return undefined;
+  const expires = Number(row.expires_at);
+  if (expires === 0 || expires * 1000 > Date.now() + 60_000) return String(row.access_token);
+  const t = await cloverPost('/oauth/v2/refresh', { client_id: process.env.CLOVER_APP_ID ?? '', refresh_token: String(row.refresh_token) });
+  if (!t) throw new Error('Clover refused the refresh token');
+  await saveClover(db, merchantId, t);
+  return t.access_token;
+}
+
+// Clover's JSON, read field by field below.
+type Json = any;
+// Every page of a Clover list (1000 a page, its most).
+async function cloverAll(token: string, path: string): Promise<Json[]> {
+  const out = [];
+  for (let offset = 0; ; offset += 1000) {
+    const res = await fetch(`${cloverHosts().api}${path}${path.includes('?') ? '&' : '?'}limit=1000&offset=${offset}`, { headers: { authorization: `Bearer ${token}` } });
+    if (!res.ok) throw new Error(`Clover answered ${res.status} for ${path}`);
+    const elements: Json[] = (await res.json()).elements ?? [];
+    out.push(...elements);
+    if (elements.length < 1000) return out;
+  }
+}
+
+// A Clover merchant's categories, items and the last `days` of sales.
+// shortcut: sales are paid orders' (`locked`) line items, less refunded ones; exchanges and discounts are left to sales sync.
+async function readClover(token: string, merchantId: string, days: number): Promise<Register> {
+  const m = `/v3/merchants/${merchantId}`;
+  const since = Date.now() - days * 86_400_000;
+  const [categories, items, orders] = await Promise.all([
+    cloverAll(token, `${m}/categories`),
+    cloverAll(token, `${m}/items?expand=categories`),
+    cloverAll(token, `${m}/orders?${new URLSearchParams({ filter: `createdTime>=${since}`, expand: 'lineItems' })}`),
+  ]);
+  return {
+    categories: categories.map((c) => ({ id: c.id, name: c.name ?? '' })),
+    items: items.map((i) => ({
+      id: i.id,
+      name: i.name ?? '',
+      sku: i.sku ?? '',
+      barcode: i.code ?? '',
+      cents: i.price ?? 0,
+      categoryIds: (i.categories?.elements ?? []).map((c: Json) => c.id),
+    })),
+    // A line item is one of its item, or `unitQty` thousandths of a unit for an item sold by weight or measure.
+    sales: orders
+      .filter((o) => o.state === 'locked')
+      .flatMap((o) =>
+        (o.lineItems?.elements ?? [])
+          .filter((l: Json) => !l.refunded)
+          .map((l: Json) => {
+            const qty = l.unitQty ? l.unitQty / 1000 : 1;
+            return { orderId: o.id, at: o.createdTime, itemId: l.item?.id ?? '', name: l.name ?? '', qty, cents: Math.round((l.price ?? 0) * qty) };
+          }),
+      ),
+  };
+}
+
 // `teamCode` is the one code every device signs in with, sent as `Authorization: Bearer <code>`.
 export async function handle(req: Request, db: Client, teamCode: string): Promise<Response> {
   if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
@@ -154,6 +277,7 @@ export async function handle(req: Request, db: Client, teamCode: string): Promis
   const path = new URL(req.url).pathname.replace(/^\/api(?=\/)/, '');
   if (path === '/health') return new Response('ok');
   if (req.method === 'GET' && (path === '/square/connect' || path === '/square/callback')) return square(req, path, db);
+  if (req.method === 'GET' && (path === '/clover/connect' || path === '/clover/callback')) return clover(req, path, db);
   const given = req.headers.get('authorization')?.replace(/^Bearer /, '') ?? '';
   if (!timingSafeEqual(sha(given), sha(teamCode))) return send({ error: 'Wrong team code.' }, 401);
 
@@ -166,6 +290,17 @@ export async function handle(req: Request, db: Client, teamCode: string): Promis
   const old = new URL(req.url).searchParams.get('ids') !== 'text';
 
   switch (route) {
+    // What a connected Clover store's register shows: GET /clover/<merchant ID>?days=7 (1 to 90, Clover's limit).
+    case 'GET clover/:id': {
+      const days = Number(new URL(req.url).searchParams.get('days') ?? 7);
+      if (!isKey(id) || !Number.isInteger(days) || days < 1 || days > 90) return send({ error: INVALID }, 400);
+      try {
+        const token = await cloverToken(db, id);
+        return token ? send(await readClover(token, id, days)) : send({ error: 'That Clover store isn’t connected.' }, 404);
+      } catch {
+        return send({ error: 'Clover didn’t answer. If it keeps failing, the store needs to open the approve link again.' }, 502);
+      }
+    }
     case 'GET :list':
       return send(await names(db, list as List, old));
     // An add from a build already on a phone, which has no ID of its own: the next number.
