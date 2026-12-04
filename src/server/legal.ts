@@ -21,7 +21,7 @@ export const privacy = page(
 <ul>
 <li><b>What your team enters:</b> the names of your stores and products, and stock counts with when they changed.</li>
 <li><b>Your team code:</b> kept on your own device so you stay signed in. Consign has no user accounts, names, emails or passwords.</li>
-<li><b>Store register connections (Clover, Square):</b> when a store owner approves Consign, it keeps the store's merchant ID and the access tokens Clover or Square issue. With them Consign <b>reads</b> the store's name, items, categories and orders (item, quantity, price and time of each sale).</li>
+<li><b>Store register connections (Clover, Square):</b> when a store owner approves Consign, it keeps the store's merchant ID and the access and refresh tokens Clover or Square issue. With them Consign can <b>read</b> the store's items, categories and orders (item, quantity, price and time of each sale).</li>
 </ul>
 <h2>What Consign doesn't do</h2>
 <ul>
@@ -30,7 +30,7 @@ export const privacy = page(
 <li>It doesn't sell or rent data, show ads, or use tracking or analytics tools.</li>
 </ul>
 <h2>How it's used</h2>
-<p>Only to show your team its stock, and which of a store's items and sales belong to your products. Data is shared with no one else except the services that run Consign: Expo (hosting) and Turso (the database), which store it on our behalf.</p>
+<p>Only to show your team its stock, and which of a store's items and sales belong to your products. Data is shared with no one else except the services that run Consign: Expo (hosting) and Turso (the database), which store it on our behalf. Like any web host, Expo keeps standard logs of the requests it serves, which can include your IP address.</p>
 <h2>Keeping and deleting it</h2>
 <p>Data stays while your team uses Consign. A store owner can disconnect at any time by removing Consign in their Clover or Square dashboard, which stops all reading; ask us and we delete that store's tokens and the data read from it. We delete a team's data on request.</p>
 <h2>Changes</h2>
@@ -41,10 +41,10 @@ export const terms = page(
   'Terms of service',
   `<p>These terms cover your use of Consign, a service of Off By One LLC. By using Consign, or by connecting a store's Clover or Square account to it, you agree to them.</p>
 <h2>The service</h2>
-<p>Consign tracks a vendor team's stock at the stores that sell it and, for stores that connect a register, reads that store's items and sales. It is provided as it is, while we keep building it, and may change or stop.</p>
+<p>Consign tracks a vendor team's stock at the stores that sell it and, for stores that connect a register, can read that store's items and sales. It is provided as it is, while we keep building it, and may change or stop.</p>
 <h2>Your part</h2>
 <ul>
-<li>Keep your team code to your team; anyone with it can see and change your team's counts.</li>
+<li>Keep your team code to your team; anyone with it can see and change your team's counts, and see connected stores' items and sales.</li>
 <li>Only connect a Clover or Square account you're allowed to approve, such as your own store's.</li>
 <li>Don't misuse the service, try to reach other teams' data, or overload it.</li>
 </ul>
