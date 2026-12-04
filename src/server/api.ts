@@ -228,7 +228,13 @@ type Json = any;
 async function cloverAll(token: string, path: string): Promise<Json[]> {
   const out = [];
   for (let offset = 0; ; offset += 1000) {
-    const res = await fetch(`${cloverHosts().api}${path}${path.includes('?') ? '&' : '?'}limit=1000&offset=${offset}`, { headers: { authorization: `Bearer ${token}` } });
+    const url = `${cloverHosts().api}${path}${path.includes('?') ? '&' : '?'}limit=1000&offset=${offset}`;
+    let res = await fetch(url, { headers: { authorization: `Bearer ${token}` } });
+    // Clover caps requests per token (the sandbox answers 429 to even three at once): wait and retry.
+    for (let wait = 1000; res.status === 429 && wait <= 4000; wait *= 2) {
+      await new Promise((r) => setTimeout(r, wait));
+      res = await fetch(url, { headers: { authorization: `Bearer ${token}` } });
+    }
     if (!res.ok) throw new Error(`Clover answered ${res.status} for ${path}`);
     const elements: Json[] = (await res.json()).elements ?? [];
     out.push(...elements);
@@ -241,11 +247,10 @@ async function cloverAll(token: string, path: string): Promise<Json[]> {
 async function readClover(token: string, merchantId: string, days: number): Promise<Register> {
   const m = `/v3/merchants/${merchantId}`;
   const since = Date.now() - days * 86_400_000;
-  const [categories, items, orders] = await Promise.all([
-    cloverAll(token, `${m}/categories`),
-    cloverAll(token, `${m}/items?expand=categories`),
-    cloverAll(token, `${m}/orders?${new URLSearchParams({ filter: `createdTime>=${since}`, expand: 'lineItems' })}`),
-  ]);
+  // One request at a time, for Clover's per-token limit.
+  const categories = await cloverAll(token, `${m}/categories`);
+  const items = await cloverAll(token, `${m}/items?expand=categories`);
+  const orders = await cloverAll(token, `${m}/orders?${new URLSearchParams({ filter: `createdTime>=${since}`, expand: 'lineItems' })}`);
   return {
     categories: categories.map((c) => ({ id: c.id, name: c.name ?? '' })),
     items: items.map((i) => ({

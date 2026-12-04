@@ -285,9 +285,15 @@ test('a Clover store reads as its categories, items and paid sales, refreshing a
   await db.execute(`INSERT INTO clover_connections VALUES ('M1', 'old', 'r1', 1000, 0)`);
   const auth: string[] = [];
   const realFetch = globalThis.fetch;
+  // Like Clover's sandbox: a second request while one is in flight, and the first categories read, get 429.
+  let [inFlight, limited] = [0, false];
   globalThis.fetch = (async (url: string, init?: RequestInit) => {
     const u = new URL(url);
     expect(u.origin).toBe('https://apisandbox.dev.clover.com');
+    if (inFlight++ > 0) return inFlight--, new Response(null, { status: 429 });
+    await Promise.resolve();
+    inFlight--;
+    if (u.pathname.endsWith('/categories') && !limited) return (limited = true), new Response(null, { status: 429 });
     if (u.pathname === '/oauth/v2/refresh') {
       expect(JSON.parse(String(init?.body))).toEqual({ client_id: 'app', refresh_token: 'r1' });
       return Response.json({ access_token: 'new', refresh_token: 'r2', access_token_expiration: 1_900_000_000 });
