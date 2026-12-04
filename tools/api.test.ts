@@ -239,3 +239,101 @@ test('a store owner approves read-only Square access, and only their own browser
   const rows = (await db.execute('SELECT merchant_id, access_token, refresh_token FROM square_connections')).rows.map((r) => [r.merchant_id, r.access_token, r.refresh_token]);
   expect(rows).toEqual([['M1', 'a1', 'r1']]);
 });
+
+test('a store owner approves read-only Clover access, and only their own browser can finish it', async () => {
+  Object.assign(process.env, { CLOVER_APP_ID: 'app', CLOVER_APP_SECRET: 'secret', CLOVER_ENV: '' });
+  const get = (path: string, cookie = '') => handle(new Request(`http://x/api${path}`, { headers: { cookie } }), db, 'team');
+  const start = await get('/clover/connect');
+  expect(start.status).toBe(302);
+  const to = new URL(start.headers.get('location')!);
+  expect(to.origin + to.pathname).toBe('https://www.clover.com/oauth/v2/authorize');
+  const state = to.searchParams.get('state')!;
+  expect(start.headers.get('set-cookie')).toContain(`clover_state=${state};`);
+
+  const sent: string[] = [];
+  const realFetch = globalThis.fetch;
+  // The token opens merchant M1 only.
+  globalThis.fetch = (async (url: string, init?: RequestInit) => {
+    sent.push(`${url} ${init?.body ?? (init?.headers as Record<string, string>).authorization}`);
+    if (url.endsWith('/oauth/v2/token')) return Response.json({ access_token: 'a1', refresh_token: 'r1', access_token_expiration: 1_900_000_000 });
+    return new Response(null, { status: url.endsWith('/v3/merchants/M1') ? 200 : 401 });
+  }) as typeof fetch;
+  const ok = `code=c&merchant_id=M1&state=${state}`;
+  try {
+    // No cookie, a wrong state, or a decline never reaches Clover.
+    expect((await get(`/clover/callback?${ok}`)).status).toBe(400);
+    expect((await get(`/clover/callback?code=c&merchant_id=M1&state=other`, `clover_state=${state}`)).status).toBe(400);
+    expect((await get('/clover/callback?error=access_denied', `clover_state=${state}`)).status).toBe(200);
+    expect(sent).toEqual([]);
+    // A merchant_id the token doesn't open is refused.
+    expect((await get(`/clover/callback?code=c&merchant_id=M2&state=${state}`, `clover_state=${state}`)).status).toBe(502);
+    sent.length = 0;
+    expect((await get(`/clover/callback?${ok}`, `a=b; clover_state=${state}`)).status).toBe(200);
+    expect(sent).toEqual([
+      `https://api.clover.com/oauth/v2/token ${JSON.stringify({ client_id: 'app', client_secret: 'secret', code: 'c' })}`,
+      'https://api.clover.com/v3/merchants/M1 Bearer a1',
+    ]);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  const rows = (await db.execute('SELECT merchant_id, access_token, refresh_token, expires_at FROM clover_connections')).rows.map((r) => Array.from(r as ArrayLike<unknown>));
+  expect(rows).toEqual([['M1', 'a1', 'r1', 1_900_000_000]]);
+});
+
+test('a Clover store reads as its categories, items and paid sales, refreshing an expired token first', async () => {
+  Object.assign(process.env, { CLOVER_APP_ID: 'app', CLOVER_APP_SECRET: 'secret', CLOVER_ENV: 'sandbox' });
+  await db.execute(`INSERT INTO clover_connections VALUES ('M1', 'old', 'r1', 1000, 0)`);
+  const auth: string[] = [];
+  const realFetch = globalThis.fetch;
+  // Like Clover's sandbox: a second request while one is in flight, and the first categories read, get 429.
+  let [inFlight, limited] = [0, false];
+  globalThis.fetch = (async (url: string, init?: RequestInit) => {
+    const u = new URL(url);
+    expect(u.origin).toBe('https://apisandbox.dev.clover.com');
+    if (inFlight++ > 0) return inFlight--, new Response(null, { status: 429 });
+    await Promise.resolve();
+    inFlight--;
+    if (u.pathname.endsWith('/categories') && !limited) return (limited = true), new Response(null, { status: 429 });
+    if (u.pathname === '/oauth/v2/refresh') {
+      expect(JSON.parse(String(init?.body))).toEqual({ client_id: 'app', refresh_token: 'r1' });
+      return Response.json({ access_token: 'new', refresh_token: 'r2', access_token_expiration: 1_900_000_000 });
+    }
+    auth.push((init?.headers as Record<string, string>).authorization);
+    const offset = Number(u.searchParams.get('offset'));
+    if (u.pathname.endsWith('/categories')) return Response.json({ elements: [{ id: 'C1', name: 'Jen’s Beans' }] });
+    // Two pages: a full page of 1000, then the rest.
+    if (u.pathname.endsWith('/items'))
+      return Response.json({
+        elements: offset === 0 ? Array.from({ length: 1000 }, (_, n) => ({ id: `I${n}`, name: `Item ${n}`, price: 100 })) : [{ id: 'X', name: 'Decaf', price: 1299, code: '0123', categories: { elements: [{ id: 'C1' }] } }],
+      });
+    expect(u.searchParams.get('filter')).toMatch(/^createdTime>=\d+$/);
+    expect(u.searchParams.get('expand')).toBe('lineItems');
+    return Response.json({
+      elements: [
+        { id: 'O1', state: 'locked', createdTime: 5, lineItems: { elements: [{ item: { id: 'X' }, name: 'Decaf', price: 1299 }, { item: { id: 'X' }, name: 'Decaf', price: 1299, refunded: true }, { name: 'Bulk', price: 800, unitQty: 2500 }] } },
+        { id: 'O2', state: 'open', createdTime: 6, lineItems: { elements: [{ item: { id: 'X' }, name: 'Decaf', price: 1299 }] } },
+      ],
+    });
+  }) as typeof fetch;
+  let reg;
+  try {
+    expect((await call('GET', '/clover/M2')).status).toBe(404);
+    expect((await call('GET', '/clover/M1?days=91')).status).toBe(400);
+    const res = await call('GET', '/clover/M1?days=3');
+    expect(res.status).toBe(200);
+    reg = await res.json();
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  expect(new Set(auth)).toEqual(new Set(['Bearer new']));
+  expect(reg.categories).toEqual([{ id: 'C1', name: 'Jen’s Beans' }]);
+  expect(reg.items).toHaveLength(1001);
+  expect(reg.items[1000]).toEqual({ id: 'X', name: 'Decaf', sku: '', barcode: '0123', cents: 1299, categoryIds: ['C1'] });
+  // Only the paid order's line items count, less the refunded one; 2.5 units of $8.00 is $20.00.
+  expect(reg.sales).toEqual([
+    { orderId: 'O1', at: 5, itemId: 'X', name: 'Decaf', qty: 1, cents: 1299 },
+    { orderId: 'O1', at: 5, itemId: '', name: 'Bulk', qty: 2.5, cents: 2000 },
+  ]);
+  const saved = (await db.execute('SELECT access_token, refresh_token FROM clover_connections')).rows.map((r) => Array.from(r as ArrayLike<unknown>));
+  expect(saved).toEqual([['new', 'r2']]);
+});
