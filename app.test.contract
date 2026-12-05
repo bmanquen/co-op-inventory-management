@@ -1,33 +1,72 @@
-// `test` and `verify` start server.ts on an empty scratch database for each test (never Turso),
-// where the team code is `test-code`.
-test "a wrong team code is refused; the right one signs in"
-  type "code" "nope"
+// `test` and `verify` start server.ts on an empty scratch database for each test (never Turso), where
+// admin@example.com belongs to Off By One, every emailed code is 123456, and the old team code is `test-code`.
+test "an emailed code signs in; a wrong one is refused; sign-out asks first"
+  type "email" "admin@example.com"
+  tap "send-code"
+  clock data
+  expect text "sign-in-prompt" == "Enter the 6-digit code we sent to admin@example.com."
+  type "otp" "111111"
   tap "sign-in"
   clock data
-  expect text "sign-in-error" == "Wrong team code."
-  type "code" "test-code"
+  expect text "sign-in-error" == "That code didn’t work. Check it, or ask for a new one. Only an email a business added can sign in."
+  // Spaces and words pasted with the code are dropped.
+  type "otp" "Code: 123 456"
   tap "sign-in"
   clock data
   clock settle
-  expect state code == "test-code"
+  expect state email == "admin@example.com"
+  expect tree missing "upgrade"
   tap "no-stores"
-  expect state nav.tab == "stores"
+  expect text "signed-in-as" == "Signed in as admin@example.com"
   tap "sign-out"
   clock settle
   tap "sign-out-cancel"
   clock settle
-  expect state code == "test-code"
+  expect state email == "admin@example.com"
   tap "sign-out"
   clock settle
   tap "sign-out-confirm"
   clock data
   expect state code == ""
-  expect tree has "sign-in"
+  expect tree has "send-code"
 
-test "a saved code the server no longer accepts asks again"
+test "a saved sign-in the server no longer accepts asks again"
   stored code "old-code"
   clock data
-  expect text "sign-in-error" == "Wrong team code."
+  expect text "sign-in-error" == "You’ve been signed out. Sign in again to keep going."
+
+test "a phone on the old team code keeps its waiting taps when it signs in with email"
+  stored code "test-code"
+  request POST "/stores" {"name": "Downtown"} as test-code
+  request POST "/products" {"name": "Decaf"} as test-code
+  clock +10000
+  clock data
+  clock settle
+  expect tree has "upgrade"
+  prefer online false
+  fail fetch "http://127.0.0.1:8787"
+  tap "plus-1"
+  clock data
+  tap "plus-1"
+  clock data
+  expect text "sync-label" == "Offline · 2 waiting"
+  pass fetch "http://127.0.0.1:8787"
+  tap "start-upgrade"
+  type "email" "admin@example.com"
+  tap "send-code"
+  clock data
+  type "otp" "123456"
+  tap "sign-in"
+  clock data
+  clock settle
+  prefer online true
+  clock +1
+  clock data
+  // Sent under the new sign-in: without the move they would sit under the old code, never sent.
+  expect state email == "admin@example.com"
+  expect tree missing "upgrade"
+  expect text "sync-label" == "Saved"
+  expect text "count-1" == "2"
 
 test "count stock, see what needs restocking, type a count and undo it"
   stored code "test-code"
@@ -190,7 +229,10 @@ test "a store and a product added offline take taps and a typed count, and reach
   clock settle
   tap "sign-out-confirm"
   clock data
-  type "code" "test-code"
+  type "email" "admin@example.com"
+  tap "send-code"
+  clock data
+  type "otp" "123456"
   tap "sign-in"
   clock data
   clock settle
@@ -278,7 +320,10 @@ test "a typed count the server refused offers no Undo, and signing out forgets t
   clock settle
   tap "sign-out-confirm"
   clock data
-  type "code" "test-code"
+  type "email" "admin@example.com"
+  tap "send-code"
+  clock data
+  type "otp" "123456"
   tap "sign-in"
   clock data
   expect text "sync-label" == "Saved"
@@ -349,11 +394,14 @@ test "offline taps count in the store's totals; signing out warns and forgets th
   expect state stores.items.0.low == 1
   tap "sign-out"
   clock settle
-  expect text "sign-out-message" == "2 changes on this device haven’t reached the server yet and will be lost. You’ll need the team code to sign in again."
+  expect text "sign-out-message" == "2 changes on this device haven’t reached the server yet and will be lost."
   tap "sign-out-confirm"
   clock data
   pass fetch "http://127.0.0.1:8787"
-  type "code" "test-code"
+  type "email" "admin@example.com"
+  tap "send-code"
+  clock data
+  type "otp" "123456"
   tap "sign-in"
   clock data
   clock settle

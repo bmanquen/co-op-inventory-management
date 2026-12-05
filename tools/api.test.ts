@@ -2,18 +2,37 @@
 // The UI tests (app.test.contract) cover the paths the app takes; these cover the server's refusals.
 import { createClient } from '@libsql/client';
 import { beforeEach, expect, test } from 'bun:test';
-import { handle } from '../src/server/api.ts';
-import { SCHEMA, migrate } from '../src/server/db.ts';
+import { handle, type Server } from '../src/server/api.ts';
+import { makeAuth } from '../src/server/auth.ts';
+import { SCHEMA, migrate, migrateAccounts } from '../src/server/db.ts';
 
 let db: ReturnType<typeof createClient>;
+let server: Server;
+// Codes sent by email, by address; every code is the last one sent there.
+let mail: Record<string, string>;
+const serverOn = (d: typeof db): Server => ({
+  auth: makeAuth(d, { secret: 'test-secret-test-secret-test-secret', send: async (email, code) => void (mail[email] = code) }),
+  teamCode: 'team',
+  adminEmail: 'admin@example.com',
+});
 beforeEach(async () => {
   db = createClient({ url: ':memory:' });
+  mail = {};
+  server = serverOn(db);
   await db.batch(SCHEMA, 'write');
+  await migrateAccounts(db, server.auth, server.adminEmail);
 });
 
 const call = (method: string, path: string, body?: unknown, code = 'team') =>
-  handle(new Request(`http://x/api${path}`, { method, headers: { authorization: `Bearer ${code}` }, body: body && JSON.stringify(body) }), db, 'team');
-const json = async (method: string, path: string, body?: unknown) => (await call(method, path, body)).json();
+  handle(new Request(`http://x/api${path}`, { method, headers: { 'content-type': 'application/json', ...(code && { authorization: `Bearer ${code}` }) }, body: body && JSON.stringify(body) }), db, server);
+const json = async (method: string, path: string, body?: unknown, code?: string) => (await call(method, path, body, code)).json();
+// Signs in by email as the app does, and returns the session token it then sends as the bearer.
+const signIn = async (email: string) => {
+  const ask = await call('POST', '/auth/email-otp/send-verification-otp', { email, type: 'sign-in' }, '');
+  expect(ask.status).toBe(200);
+  const res = await call('POST', '/auth/sign-in/email-otp', { email, otp: mail[email] ?? 'none' }, '');
+  return res.ok ? String(((await res.json()) as { token: string }).token) : '';
+};
 
 test('only the team code gets in', async () => {
   expect((await call('GET', '/stores', undefined, 'nope')).status).toBe(401);
@@ -148,6 +167,7 @@ test('a deleted number is never reused, so a late tap for it never lands on anot
 
 test('a database from before text IDs keeps its rows, numbered as before', async () => {
   db = createClient({ url: ':memory:' });
+  server = serverOn(db);
   await db.batch(
     [
       'CREATE TABLE products (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL)',
@@ -162,6 +182,7 @@ test('a database from before text IDs keeps its rows, numbered as before', async
   );
   await migrate(db);
   await migrate(db); // a second start changes nothing
+  await migrateAccounts(db, server.auth);
   expect(await json('GET', '/stores/2/stock')).toEqual([{ id: 1, name: 'Decaf', count: 4 }]);
   expect((await call('POST', '/adjust', { storeId: 2, productId: 1, delta: 1, changeId: 'c1' })).status).toBe(200);
   expect(await json('GET', '/stores?ids=text')).toEqual([
@@ -204,7 +225,7 @@ test('bad input is refused', async () => {
 
 test('a store owner approves read-only Square access, and only their own browser can finish it', async () => {
   Object.assign(process.env, { SQUARE_APP_ID: 'app', SQUARE_APP_SECRET: 'secret', SQUARE_ENV: '' });
-  const get = (path: string, cookie = '') => handle(new Request(`http://x/api${path}`, { headers: { cookie } }), db, 'team');
+  const get = (path: string, cookie = '') => handle(new Request(`http://x/api${path}`, { headers: { cookie } }), db, server);
   const start = await get('/square/connect');
   expect(start.status).toBe(302);
   const to = new URL(start.headers.get('location')!);
@@ -242,7 +263,7 @@ test('a store owner approves read-only Square access, and only their own browser
 
 test('a store owner approves read-only Clover access, and only their own browser can finish it', async () => {
   Object.assign(process.env, { CLOVER_APP_ID: 'app', CLOVER_APP_SECRET: 'secret', CLOVER_ENV: '' });
-  const get = (path: string, cookie = '') => handle(new Request(`http://x/api${path}`, { headers: { cookie } }), db, 'team');
+  const get = (path: string, cookie = '') => handle(new Request(`http://x/api${path}`, { headers: { cookie } }), db, server);
   const start = await get('/clover/connect');
   expect(start.status).toBe(302);
   const to = new URL(start.headers.get('location')!);
@@ -317,9 +338,12 @@ test('a Clover store reads as its categories, items and paid sales, refreshing a
   }) as typeof fetch;
   let reg;
   try {
-    expect((await call('GET', '/clover/M2')).status).toBe(404);
-    expect((await call('GET', '/clover/M1?days=91')).status).toBe(400);
-    const res = await call('GET', '/clover/M1?days=3');
+    // A whole store's catalog and sales: never with the old team code, only for the admin.
+    expect((await call('GET', '/clover/M1?days=3')).status).toBe(403);
+    const admin = await signIn('admin@example.com');
+    expect((await call('GET', '/clover/M2', undefined, admin)).status).toBe(404);
+    expect((await call('GET', '/clover/M1?days=91', undefined, admin)).status).toBe(400);
+    const res = await call('GET', '/clover/M1?days=3', undefined, admin);
     expect(res.status).toBe(200);
     reg = await res.json();
   } finally {
@@ -336,4 +360,65 @@ test('a Clover store reads as its categories, items and paid sales, refreshing a
   ]);
   const saved = (await db.execute('SELECT access_token, refresh_token FROM clover_connections')).rows.map((r) => Array.from(r as ArrayLike<unknown>));
   expect(saved).toEqual([['new', 'r2']]);
+});
+
+// Adds a business with one person in it, as the admin screen (#22) will.
+const addVendor = async (org: string, email: string) => {
+  const now = new Date().toISOString();
+  await db.batch(
+    [
+      { sql: "INSERT INTO organization (id, name, slug, createdAt) VALUES (?1, ?1, ?1, ?2)", args: [org, now] },
+      { sql: 'INSERT INTO user (id, name, email, emailVerified, createdAt, updatedAt) VALUES (?1, ?1, ?1, 1, ?2, ?2)', args: [email, now] },
+      { sql: "INSERT INTO member (id, organizationId, userId, role, createdAt) VALUES (?1, ?2, ?1, 'owner', ?3)", args: [email, org, now] },
+    ],
+    'write',
+  );
+};
+
+test('only people a business added can sign in, with the code sent to them, once', async () => {
+  expect(await signIn('stranger@example.com')).toBe('');
+  expect(mail['stranger@example.com']).toBeUndefined();
+  // Five wrong codes and the sent one stops working too.
+  await call('POST', '/auth/email-otp/send-verification-otp', { email: 'admin@example.com', type: 'sign-in' }, '');
+  const sent = mail['admin@example.com'];
+  for (let i = 0; i < 5; i++) await call('POST', '/auth/sign-in/email-otp', { email: 'admin@example.com', otp: sent === '000000' ? '111111' : '000000' }, '');
+  expect((await call('POST', '/auth/sign-in/email-otp', { email: 'admin@example.com', otp: sent }, '')).status).not.toBe(200);
+  await db.execute('DELETE FROM rate_limit');
+  // Later (the sign-in rate limit, which also stops guessing, has passed), a new code works, once; the session it gives is a bearer token for the API, as the team code was.
+  const token = await signIn('admin@example.com');
+  expect(token).not.toBe('');
+  expect((await call('POST', '/auth/sign-in/email-otp', { email: 'admin@example.com', otp: mail['admin@example.com'] }, '')).status).not.toBe(200);
+  expect((await call('GET', '/stores', undefined, token)).status).toBe(200);
+  expect((await call('GET', '/stores', undefined, `${token}x`)).status).toBe(401);
+  // Signing out ends that token.
+  expect((await call('POST', '/auth/sign-out', {}, token)).status).toBe(200);
+  expect((await call('GET', '/stores', undefined, token)).status).toBe(401);
+});
+
+test('a vendor sees and changes only its own products, and the old team code is Off By One', async () => {
+  await call('POST', '/stores', { name: 'Co-op' });
+  await call('POST', '/products', { name: 'Decaf' });
+  await call('POST', '/set', { storeId: 1, productId: 1, count: 0 });
+  await addVendor('farm', 'farm@example.com');
+  const farm = await signIn('farm@example.com');
+  const farmJson = (method: string, path: string, body?: unknown) => json(method, path, body, farm);
+  // Same name as Off By One's product: a different business may use it.
+  expect((await call('POST', '/changes', { changes: [{ id: 'f1', kind: 'add', list: 'products', name: 'Decaf' }] }, farm)).status).toBe(200);
+  expect(await farmJson('GET', '/products?ids=text')).toEqual([{ id: 'f1', name: 'Decaf', out: 0, low: 0 }]);
+  await call('POST', '/changes', { changes: [{ id: 'f2', kind: 'adjust', storeId: '1', productId: 'f1', delta: 2 }] }, farm);
+  // The shared store counts only the signed-in vendor's products: Off By One's Decaf is out, the farm's is low.
+  expect(await farmJson('GET', '/stores?ids=text')).toEqual([{ id: '1', name: 'Co-op', out: 0, low: 1 }]);
+  expect(await json('GET', '/stores?ids=text')).toEqual([{ id: '1', name: 'Co-op', out: 1, low: 0 }]);
+  expect(await farmJson('GET', '/stores/1/stock?ids=text')).toEqual([{ id: 'f1', name: 'Decaf', count: 2 }]);
+  // Every write to Off By One's product is refused as if it were gone, and changes nothing.
+  expect((await call('POST', '/set', { storeId: 1, productId: 1, count: 9 }, farm)).status).toBe(409);
+  expect((await call('POST', '/adjust', { storeId: 1, productId: 1, delta: 9 }, farm)).status).toBe(409);
+  expect((await farmJson('POST', '/changes', { changes: [{ id: 'f3', kind: 'adjust', storeId: '1', productId: '1', delta: 9 }] })).results[0].ok).toBe(false);
+  await call('DELETE', '/products/1', undefined, farm);
+  expect(await json('GET', '/stores/1/stock')).toEqual([{ id: 1, name: 'Decaf', count: 0 }]);
+  // Off By One can't touch the farm's either.
+  expect((await call('POST', '/adjust', { storeId: '1', productId: 'f1', delta: 5 })).status).toBe(409);
+  // Taken out of the business, the farm's session stops working at once.
+  await db.execute("DELETE FROM member WHERE userId = 'farm@example.com'");
+  expect((await call('GET', '/products', undefined, farm)).status).toBe(401);
 });
