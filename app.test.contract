@@ -59,6 +59,34 @@ test "a code sent by email sets a new password, which then signs in"
   clock data
   expect state email == "admin@example.com"
 
+test "Delete Account says why when it fails, and signs out when it works"
+  type "email" "admin@example.com"
+  type "password" "test-password"
+  tap "sign-in"
+  clock data
+  clock settle
+  tap "no-stores"
+  fail fetch "http://127.0.0.1:8787"
+  tap "delete-account"
+  clock settle
+  tap "delete-confirm"
+  clock data
+  expect state email == "admin@example.com"
+  expect tree has "delete-error"
+  pass fetch "http://127.0.0.1:8787"
+  tap "delete-account"
+  clock settle
+  tap "delete-confirm"
+  clock data
+  expect state code == ""
+  expect tree has "sign-in"
+  // The account is gone, so its password no longer signs in.
+  type "email" "admin@example.com"
+  type "password" "test-password"
+  tap "sign-in"
+  clock data
+  expect text "sign-in-error" == "Wrong email or password."
+
 test "a saved sign-in the server no longer accepts asks again"
   stored code "old-code"
   clock data

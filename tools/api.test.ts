@@ -412,6 +412,11 @@ test('only people a business added can set a password and sign in; a code works 
   expect(await setPassword('admin@example.com', 'a brand new password')).toBe(200);
   expect((await call('GET', '/stores', undefined, other)).status).toBe(401);
   expect(await signIn('admin@example.com')).toBe('');
+  // Delete Account works on a session signed in days ago, not only today's.
+  const old = await signIn('admin@example.com', 'a brand new password');
+  await db.execute({ sql: 'UPDATE session SET createdAt = ?', args: [new Date(Date.now() - 2 * 86400e3).toISOString()] });
+  expect((await call('POST', '/auth/delete-user', {}, old)).status).toBe(200);
+  expect((await call('GET', '/stores', undefined, old)).status).toBe(401);
 });
 
 test('a vendor sees and changes only its own products, and the old team code is Off By One', async () => {

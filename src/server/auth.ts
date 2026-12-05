@@ -28,7 +28,9 @@ export const makeAuth = (db: Client, { secret, send, fixedCode, origins }: AuthO
     trustedOrigins: origins,
     database: { dialect: dialect(db), type: 'sqlite' },
     // Lasts 60 days and renews when used, so a phone left in a drawer over a holiday stays signed in.
-    session: { expiresIn: 60 * 86400, updateAge: 86400 },
+    // freshAge 0: Delete Account works on any session, not only one from the last day; the app has no
+    // re-sign-in step, and the bearer token is already the whole account on this device.
+    session: { expiresIn: 60 * 86400, updateAge: 86400, freshAge: 0 },
     // Nobody signs up: a business adds people, who then set a password with an emailed code.
     // A reset signs out every other device, in case the password was the problem.
     emailAndPassword: { enabled: true, disableSignUp: true, minPasswordLength: 10, revokeSessionsOnPasswordReset: true },

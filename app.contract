@@ -525,6 +525,9 @@ component App
                           button press=askDelete testId="delete-account" appearance="none" -exact-hover-effect="highlight" class=Press min-height="44px"
                             padding="0px 12px" margin-right="-12px" border="none" border-radius="8px" background-color="transparent"
                             text "Delete Account" font-size="0.875rem" color="ink.delete"
+                        // The dialog has closed by now, so a delete that failed says so here.
+                        if not pending(deleted) and replyError(deleted) != ""
+                          text replyError(deleted) role="alert" font-size="0.875rem" color="ink.delete" padding="0px 16px 12px" testId="delete-error"
       // The tabs. On the web, a web app's row across the top (order -1), centred to the content's width.
       // On a phone, left to the platform: iOS's tab bar at the bottom, in reach of a thumb.
       // accent-color tints the selected tab (and each tab's screen) in the brand brown, not iOS's blue.
