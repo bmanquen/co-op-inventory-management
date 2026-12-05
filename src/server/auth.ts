@@ -39,20 +39,24 @@ export const makeAuth = (db: Client, { secret, send, fixedCode, origins }: AuthO
     user: {
       deleteUser: {
         enabled: true,
+        // The account is already gone here, so a failed cleanup is logged, not answered as a failed delete;
+        // foreign keys remove memberships and invitations anyway, and codes expire in 10 minutes.
         afterDelete: async (user) => {
           await db.batch(
             [
               { sql: 'DELETE FROM member WHERE userId = ?', args: [user.id] },
               { sql: 'DELETE FROM invitation WHERE email = ?1 OR inviterId = ?2', args: [user.email, user.id] },
-              { sql: "DELETE FROM verification WHERE identifier LIKE '%-otp-' || ?", args: [user.email] },
+              // An exact match, not LIKE: `_` in an address would match other people's codes.
+              { sql: "DELETE FROM verification WHERE substr(identifier, -length(?1) - 5) = '-otp-' || ?1", args: [user.email] },
             ],
             'write',
-          );
+          ).catch((e) => console.error('Delete Account: cleanup after deleting', user.id, 'failed:', e));
         },
       },
     },
-    // In the database, since Workers isolates don't share memory: someone can't ask for codes in a loop.
-    rateLimit: { enabled: true, storage: 'database', modelName: 'rate_limit', customRules: { '/email-otp/send-verification-otp': { window: 60, max: 3 } } },
+    // In the database, since Workers isolates don't share memory: someone can't ask for codes in a loop,
+    // or guess a password through Delete Account with a stolen session.
+    rateLimit: { enabled: true, storage: 'database', modelName: 'rate_limit', customRules: { '/email-otp/send-verification-otp': { window: 60, max: 3 }, '/delete-user': { window: 60, max: 5 } } },
     advanced: { ipAddress: { ipAddressHeaders: ['cf-connecting-ip', 'x-forwarded-for'] } },
     plugins: [
       emailOTP({

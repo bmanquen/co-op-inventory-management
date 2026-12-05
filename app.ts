@@ -276,7 +276,10 @@ const sources: Sources = {
   whichHost: async () => ({ web: exactHost() === 'web' }),
   // A code to set a first password or reset a forgotten one. Better Auth emails one only to an address a
   // business added, but answers the same either way, so nobody can learn who has an account.
-  sendCode: ([email]) => post('', '/auth/email-otp/send-verification-otp', { email, type: 'forget-password' }),
+  sendCode: async ([email]) => {
+    const { ok, error } = await authPost('/auth/email-otp/send-verification-otp', { email, type: 'forget-password' });
+    return { ok, error };
+  },
   signIn: ([email, password, old], _kept, storage) => session(storage, email, password, old),
   // Sets the password with the emailed code, then signs in with it.
   setPassword: async ([email, otp, password, old], _kept, storage) => {
@@ -333,7 +336,9 @@ const sources: Sources = {
     await outbox(storage, (db) => db.transaction([{ sql: 'DELETE FROM pending' }, { sql: 'DELETE FROM seen' }]));
     return { ok: true, error: '' };
   },
-  deleteAccount: async ([code, password]) => {
+  // Waiting changes go out first: they're the business's, and signing out after the delete clears them.
+  deleteAccount: async ([code, password], _kept, storage) => {
+    await serial(() => flush(storage, code)).catch(() => '');
     const { ok, error } = await authPost('/auth/delete-user', { password }, code);
     return { ok, error };
   },

@@ -444,6 +444,14 @@ test('deleting an account takes its password and removes everything that names t
   await migrateAccounts(db, server.auth, server.adminEmail);
   expect(await count('user')).toBe(0);
   expect(await count('organization')).toBe(1);
+  // Only the deleted person's own codes go: `_` in an address matches no one else's.
+  await addVendor('farm', 'j_n@example.com');
+  await addVendor('dairy', 'jan@example.com');
+  await db.execute('DELETE FROM rate_limit');
+  expect(await setPassword('j_n@example.com')).toBe(200);
+  await call('POST', '/auth/email-otp/send-verification-otp', { email: 'jan@example.com', type: 'forget-password' }, '');
+  expect((await call('POST', '/auth/delete-user', { password: PASSWORD }, await signIn('j_n@example.com'))).status).toBe(200);
+  expect((await db.execute('SELECT identifier FROM verification')).rows.map((r) => r.identifier)).toEqual(['forget-password-otp-jan@example.com']);
 });
 
 test('a vendor sees and changes only its own products, and the old team code is Off By One', async () => {

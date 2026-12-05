@@ -279,6 +279,7 @@ component App
     if deletePassword != "" and not pending(deleted)
       send deleted = deleteAccount(code, deletePassword)
   action afterDelete
+    deletePassword = ""
     if replyError(deleted) == ""
       signOut()
 

@@ -61,6 +61,7 @@ export const OFF_BY_ONE = 'offbyone';
 // by an organization, and Off By One owning every product from before, with `adminEmail` as its owner.
 // Nothing moves or is deleted, so phones signed in with the team code see exactly what they saw.
 export async function migrateAccounts(db: Pick<Client, 'batch' | 'execute'>, auth: Auth, adminEmail?: string) {
+  // shortcut: two instances starting at once on the first deploy can both create a table, failing one request; ready() retries on the next.
   await (await getMigrations(auth.options)).runMigrations();
   const has = await db.execute("SELECT 1 FROM pragma_table_info('products') WHERE name = 'org_id'");
   // The admin is added once, with Off By One, so an admin who deletes their account stays deleted.
