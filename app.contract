@@ -1,6 +1,6 @@
 // The coffee inventory app on Exact: the React Native app's behaviour and colours (app.forma),
 // laid out as a web app: tabs across the top, a readable centred width, a store dropdown.
-// Data comes from server.ts (Turso). People sign in with a code sent to their email; phones from before
+// Data comes from server.ts (Turso). People sign in with email and password; phones from before
 // still hold the old shared team code, which keeps working until they sign in.
 use EmptyState from "exact:content"
 use sync, SyncEvent from "@exact/background"
@@ -69,7 +69,7 @@ shape Reply
   ok: bool
   error: string
 
-// An email sign-in: the session token the app then sends as the team code was.
+// A sign-in: the session token the app then sends as the team code was.
 shape Session
   ok: bool
   error: string
@@ -87,9 +87,14 @@ component App
   state email = "" persist
   state picked = "" persist
   state draftEmail = ""
+  state draftPassword = ""
   state draftOtp = ""
-  // The address the 6-digit code went to; "" while asking for the address.
+  // Setting a first password or a forgotten one, with a 6-digit code sent by email.
+  state resetting = false
+  // The address the code went to; "" while asking for the address.
   state codeSentTo = ""
+  // No error shows after switching between signing in and setting a password, until the next try.
+  state quiet = true
   // Signing in with email over the old team code, from the bar that asks for it.
   state upgrading = false
   state needsOnly = false
@@ -142,8 +147,9 @@ component App
   derive legacy = signedIn and email == ""
   derive verifiedToken = match verified { case some(v) => v.token, case none => "" }
   derive verifyError = match verified { case some(v) => v.error, case none => "" }
-  derive signInError = (codeSentTo != "" ? verifyError : replyError(asked) != "" ? replyError(asked)
-    : denied ? "You’ve been signed out. Sign in again to keep going." : "")
+  derive signInError = (denied and quiet ? "You’ve been signed out. Sign in again to keep going."
+    : quiet ? "" : verifyError != "" ? verifyError : replyError(asked))
+  derive typedEmail = draftEmail.trim().toLowerCase()
   derive saving = pending(adjusted) or pending(counted) or pending(added) or pending(removed)
   // Why the latest save failed. An older failure of another kind (a delete) no longer shows once later saves work.
   derive saveError = (lastWrite == "adjusted" ? replyError(adjusted) : lastWrite == "counted" ? replyError(counted)
@@ -190,36 +196,60 @@ component App
 
   action editEmail(v: string)
     draftEmail = v
+  action editPassword(v: string)
+    draftPassword = v
   // Digits only, as the code is: a pasted "123 456" or "Code: 123456" still works.
   action editOtp(v: string)
     draftOtp = v.split("").filter(c => "0123456789".includes(c)).join("")
+  // `code` goes along so app.ts moves this device's waiting changes to the new sign-in first.
+  action signIn
+    if typedEmail.includes("@") and draftPassword != "" and not pending(verified)
+      send verified = signIn(typedEmail, draftPassword, code)
+      quiet = false
+  // Return in the email field: sends the code while setting a password, else signs in.
+  action submitEmail
+    if resetting
+      askCode()
+    else
+      signIn()
+  action startReset
+    resetting = true
+    codeSentTo = ""
+    quiet = true
+  action endReset
+    resetting = false
+    codeSentTo = ""
+    quiet = true
   action askCode
-    if draftEmail.trim().includes("@") and not pending(asked)
-      send asked = sendCode(draftEmail.trim().toLowerCase())
+    if typedEmail.includes("@") and not pending(asked)
+      send asked = sendCode(typedEmail)
+      quiet = false
   action afterAsk
     if replyError(asked) == ""
-      codeSentTo = draftEmail.trim().toLowerCase()
+      codeSentTo = typedEmail
       draftOtp = ""
-  // `code` goes along so app.ts moves this device's waiting changes to the new sign-in first.
-  action verify
-    if draftOtp.length == 6 and not pending(verified)
-      send verified = verifyCode(codeSentTo, draftOtp, code)
+      draftPassword = ""
+      quiet = true
+  action setPassword
+    if draftOtp.length == 6 and draftPassword != "" and not pending(verified)
+      send verified = setPassword(codeSentTo, draftOtp, draftPassword, code)
+      quiet = false
   action afterVerify
     if verifiedToken != ""
       code = verifiedToken
-      email = codeSentTo
+      email = typedEmail
       codeSentTo = ""
       draftOtp = ""
+      draftPassword = ""
       draftEmail = ""
+      resetting = false
       upgrading = false
-  action otherEmail
-    codeSentTo = ""
-    draftOtp = ""
+      quiet = true
   action startUpgrade
     upgrading = true
   action cancelUpgrade
     upgrading = false
-    codeSentTo = ""
+    endReset()
   // Asks first: changes not yet on the server are lost with the device's copy.
   action askSignOut
     showModal("sign-out")
@@ -513,38 +543,59 @@ component App
         // A root overlay over the hidden tabs (after them, positioned): iOS draws the tabs' native
         // container over anything beside the routes, so a sign-in in the flow would be covered.
         column position="absolute" inset=0 display="flex" background-color="surface"
-          // A compact sign-in form, centred in the window: the email, then the 6-digit code sent to it.
+          // A compact sign-in form, centred in the window. Signing in is email and password; setting a
+          // first password or a forgotten one is the email, then the 6-digit code sent to it with a new password.
           column flex=1 justify-content="center" width="100%" max-width="24rem" margin="0px auto" box-sizing="border-box" padding="24px"
             text "Consign" role="heading" aria-level=1 font-size="1.5rem" font-weight=700 letter-spacing="-0.01em" color="ink.strong" margin-bottom="4px"
-            text (codeSentTo != "" ? `Enter the 6-digit code we sent to ${codeSentTo}.` : "Enter your email and we’ll send you a code to sign in.")
+            text (not resetting ? "Sign in with your email and password." : codeSentTo == "" ? "New here, or forgot your password? We’ll email you a code to set one." : `Enter the code we sent to ${codeSentTo} and choose a password.`)
               font-size="0.9375rem" color="ink.muted" margin-bottom="16px" testId="sign-in-prompt"
-            // A phone stacks the field over a full-width button, in easy reach of a thumb; the web keeps one row.
-            row flex-direction=(host.web ? "row" : "column") gap=(host.web ? "8px" : "12px")
-              if codeSentTo == ""
-                input type="email" value=draftEmail input=editEmail submit=askCode placeholder="you@business.com"
-                  aria-label="Email" autocomplete="email" autocapitalize="none" autocorrect="off" enterkeyhint="send" testId="email" flex=1 min-width=0 appearance="none" min-height="44px" box-sizing="border-box"
+            column gap="12px"
+              if not resetting or codeSentTo == ""
+                input type="email" value=draftEmail input=editEmail submit=submitEmail placeholder="you@business.com"
+                  aria-label="Email" autocomplete="email" autocapitalize="none" autocorrect="off" enterkeyhint=(resetting ? "send" : "next") testId="email" flex=1 min-width=0 appearance="none" min-height="44px" box-sizing="border-box"
                   font-size="1rem" color="ink" padding="8px 10px" border="1px solid" border-color="line.field" border-radius="6px"
                   ::placeholder
                     color="ink.muted"
-                button press=askCode testId="send-code" appearance="none" min-height=(host.web ? "44px" : "48px") -exact-hover-effect="highlight" class=Press padding="10px 16px"
-                  display="flex" align-items="center" justify-content="center"
-                  border="none" border-radius="6px" background-color="brand"
-                  text "Send Code" font-size="0.875rem" font-weight=600 color="ink.on-brand"
-              else
-                // one-time-code: iOS offers the code from Mail above the keyboard, Android from its autofill.
-                input value=draftOtp input=editOtp submit=verify placeholder="123456" inputmode="numeric"
-                  aria-label="Sign-in code" autocomplete="one-time-code" enterkeyhint="go" testId="otp" flex=1 min-width=0 appearance="none" min-height="44px" box-sizing="border-box"
+              if not resetting
+                input type="password" value=draftPassword input=editPassword submit=signIn placeholder="Password"
+                  aria-label="Password" autocomplete="current-password" enterkeyhint="go" testId="password" flex=1 min-width=0 appearance="none" min-height="44px" box-sizing="border-box"
                   font-size="1rem" color="ink" padding="8px 10px" border="1px solid" border-color="line.field" border-radius="6px"
                   ::placeholder
                     color="ink.muted"
-                button press=verify testId="sign-in" appearance="none" min-height=(host.web ? "44px" : "48px") -exact-hover-effect="highlight" class=Press padding="10px 16px"
+                button press=signIn testId="sign-in" appearance="none" min-height=(host.web ? "44px" : "48px") -exact-hover-effect="highlight" class=Press padding="10px 16px"
                   display="flex" align-items="center" justify-content="center"
                   border="none" border-radius="6px" background-color="brand"
                   text "Sign In" font-size="0.875rem" font-weight=600 color="ink.on-brand"
-            if codeSentTo != ""
-              button press=otherEmail testId="other-email" appearance="none" -exact-hover-effect="highlight" class=Press min-height="44px" align-self="flex-start"
-                margin="8px -12px 0px" padding="0px 12px" border="none" border-radius="8px" background-color="transparent"
-                text "Use a different email" font-size="0.875rem" font-weight=500 color="brand"
+              else
+                if codeSentTo == ""
+                  button press=askCode testId="send-code" appearance="none" min-height=(host.web ? "44px" : "48px") -exact-hover-effect="highlight" class=Press padding="10px 16px"
+                    display="flex" align-items="center" justify-content="center"
+                    border="none" border-radius="6px" background-color="brand"
+                    text "Send Code" font-size="0.875rem" font-weight=600 color="ink.on-brand"
+                else
+                  // one-time-code: iOS offers the code from Mail above the keyboard, Android from its autofill.
+                  input value=draftOtp input=editOtp placeholder="123456" inputmode="numeric"
+                    aria-label="Code from the email" autocomplete="one-time-code" enterkeyhint="next" testId="otp" flex=1 min-width=0 appearance="none" min-height="44px" box-sizing="border-box"
+                    font-size="1rem" color="ink" padding="8px 10px" border="1px solid" border-color="line.field" border-radius="6px"
+                    ::placeholder
+                      color="ink.muted"
+                  input type="password" value=draftPassword input=editPassword submit=setPassword placeholder="New password, 10 or more characters"
+                    aria-label="New password" autocomplete="new-password" enterkeyhint="go" testId="new-password" flex=1 min-width=0 appearance="none" min-height="44px" box-sizing="border-box"
+                    font-size="1rem" color="ink" padding="8px 10px" border="1px solid" border-color="line.field" border-radius="6px"
+                    ::placeholder
+                      color="ink.muted"
+                  button press=setPassword testId="set-password" appearance="none" min-height=(host.web ? "44px" : "48px") -exact-hover-effect="highlight" class=Press padding="10px 16px"
+                    display="flex" align-items="center" justify-content="center"
+                    border="none" border-radius="6px" background-color="brand"
+                    text "Set Password and Sign In" font-size="0.875rem" font-weight=600 color="ink.on-brand"
+            if resetting
+              button press=endReset testId="back-to-sign-in" appearance="none" -exact-hover-effect="highlight" class=Press min-height="44px" align-self="flex-start"
+                margin="4px -12px 0px" padding="0px 12px" border="none" border-radius="8px" background-color="transparent"
+                text "Back to sign in" font-size="0.875rem" font-weight=500 color="brand"
+            else
+              button press=startReset testId="start-reset" appearance="none" -exact-hover-effect="highlight" class=Press min-height="44px" align-self="flex-start"
+                margin="4px -12px 0px" padding="0px 12px" border="none" border-radius="8px" background-color="transparent"
+                text "New here or forgot your password?" font-size="0.875rem" font-weight=500 color="brand"
             if upgrading
               button press=cancelUpgrade testId="cancel-upgrade" appearance="none" -exact-hover-effect="highlight" class=Press min-height="44px" align-self="flex-start"
                 margin="0px -12px" padding="0px 12px" border="none" border-radius="8px" background-color="transparent"
@@ -592,7 +643,7 @@ component App
         // Taps not yet on the server are lost with the device's copy, so say how many.
         text (stock.waiting == 1 ? "1 change on this device hasn’t reached the server yet and will be lost."
           : stock.waiting > 1 ? `${stock.waiting} changes on this device haven’t reached the server yet and will be lost.`
-          : "You can sign in again with a code sent to your email.") testId="sign-out-message"
+          : "You’ll need your email and password to sign in again.") testId="sign-out-message"
         button commandfor="sign-out" command="close" testId="sign-out-cancel"
           text "Cancel"
         button press=signOut destructive=true commandfor="sign-out" command="close" testId="sign-out-confirm"

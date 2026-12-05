@@ -26,12 +26,16 @@ beforeEach(async () => {
 const call = (method: string, path: string, body?: unknown, code = 'team') =>
   handle(new Request(`http://x/api${path}`, { method, headers: { 'content-type': 'application/json', ...(code && { authorization: `Bearer ${code}` }) }, body: body && JSON.stringify(body) }), db, server);
 const json = async (method: string, path: string, body?: unknown, code?: string) => (await call(method, path, body, code)).json();
-// Signs in by email as the app does, and returns the session token it then sends as the bearer.
-const signIn = async (email: string) => {
-  const ask = await call('POST', '/auth/email-otp/send-verification-otp', { email, type: 'sign-in' }, '');
-  expect(ask.status).toBe(200);
-  const res = await call('POST', '/auth/sign-in/email-otp', { email, otp: mail[email] ?? 'none' }, '');
+const PASSWORD = 'correct horse battery';
+// Signs in with a password, as the app does, and returns the session token it then sends as the bearer.
+const signIn = async (email: string, password = PASSWORD) => {
+  const res = await call('POST', '/auth/sign-in/email', { email, password }, '');
   return res.ok ? String(((await res.json()) as { token: string }).token) : '';
+};
+// A first password (or a forgotten one), set with the code emailed to the address.
+const setPassword = async (email: string, password = PASSWORD) => {
+  expect((await call('POST', '/auth/email-otp/send-verification-otp', { email, type: 'forget-password' }, '')).status).toBe(200);
+  return (await call('POST', '/auth/email-otp/reset-password', { email, otp: mail[email] ?? 'none', password }, '')).status;
 };
 
 test('only the team code gets in', async () => {
@@ -340,6 +344,7 @@ test('a Clover store reads as its categories, items and paid sales, refreshing a
   try {
     // A whole store's catalog and sales: never with the old team code, only for the admin.
     expect((await call('GET', '/clover/M1?days=3')).status).toBe(403);
+    await setPassword('admin@example.com');
     const admin = await signIn('admin@example.com');
     expect((await call('GET', '/clover/M2', undefined, admin)).status).toBe(404);
     expect((await call('GET', '/clover/M1?days=91', undefined, admin)).status).toBe(400);
@@ -375,24 +380,38 @@ const addVendor = async (org: string, email: string) => {
   );
 };
 
-test('only people a business added can sign in, with the code sent to them, once', async () => {
-  expect(await signIn('stranger@example.com')).toBe('');
+test('only people a business added can set a password and sign in; a code works once', async () => {
+  // Nobody signs themselves up, and an address nobody added gets no email.
+  expect((await call('POST', '/auth/sign-up/email', { email: 'stranger@example.com', password: PASSWORD, name: 'x' }, '')).status).not.toBe(200);
+  expect(await setPassword('stranger@example.com')).not.toBe(200);
   expect(mail['stranger@example.com']).toBeUndefined();
-  // Five wrong codes and the sent one stops working too.
-  await call('POST', '/auth/email-otp/send-verification-otp', { email: 'admin@example.com', type: 'sign-in' }, '');
+  // Added by migration with no password yet: the emailed code sets the first one.
+  expect(await signIn('admin@example.com')).toBe('');
+  await call('POST', '/auth/email-otp/send-verification-otp', { email: 'admin@example.com', type: 'forget-password' }, '');
   const sent = mail['admin@example.com'];
-  for (let i = 0; i < 5; i++) await call('POST', '/auth/sign-in/email-otp', { email: 'admin@example.com', otp: sent === '000000' ? '111111' : '000000' }, '');
-  expect((await call('POST', '/auth/sign-in/email-otp', { email: 'admin@example.com', otp: sent }, '')).status).not.toBe(200);
+  expect((await call('POST', '/auth/email-otp/reset-password', { email: 'admin@example.com', otp: sent === '000000' ? '111111' : '000000', password: PASSWORD }, '')).status).not.toBe(200);
+  expect((await call('POST', '/auth/email-otp/reset-password', { email: 'admin@example.com', otp: sent, password: 'short' }, '')).status).not.toBe(200);
+  // Three tries in 10 seconds is the limit, which also stops guessing; later, the right code works.
+  expect((await call('POST', '/auth/email-otp/reset-password', { email: 'admin@example.com', otp: sent, password: PASSWORD }, '')).status).toBe(429);
   await db.execute('DELETE FROM rate_limit');
-  // Later (the sign-in rate limit, which also stops guessing, has passed), a new code works, once; the session it gives is a bearer token for the API, as the team code was.
+  expect((await call('POST', '/auth/email-otp/reset-password', { email: 'admin@example.com', otp: sent, password: PASSWORD }, '')).status).toBe(200);
+  expect((await call('POST', '/auth/email-otp/reset-password', { email: 'admin@example.com', otp: sent, password: 'someone else 123' }, '')).status).not.toBe(200);
+  // The code can't sign in by itself: a password is the one way in.
+  expect((await call('POST', '/auth/sign-in/email-otp', { email: 'admin@example.com', otp: sent }, '')).status).toBe(404);
+  expect(await signIn('admin@example.com', 'wrong password!')).toBe('');
   const token = await signIn('admin@example.com');
   expect(token).not.toBe('');
-  expect((await call('POST', '/auth/sign-in/email-otp', { email: 'admin@example.com', otp: mail['admin@example.com'] }, '')).status).not.toBe(200);
   expect((await call('GET', '/stores', undefined, token)).status).toBe(200);
   expect((await call('GET', '/stores', undefined, `${token}x`)).status).toBe(401);
   // Signing out ends that token.
   expect((await call('POST', '/auth/sign-out', {}, token)).status).toBe(200);
   expect((await call('GET', '/stores', undefined, token)).status).toBe(401);
+  // A reset ends every session, in case the old password was the problem.
+  const other = await signIn('admin@example.com');
+  await db.execute('DELETE FROM rate_limit');
+  expect(await setPassword('admin@example.com', 'a brand new password')).toBe(200);
+  expect((await call('GET', '/stores', undefined, other)).status).toBe(401);
+  expect(await signIn('admin@example.com')).toBe('');
 });
 
 test('a vendor sees and changes only its own products, and the old team code is Off By One', async () => {
@@ -400,6 +419,7 @@ test('a vendor sees and changes only its own products, and the old team code is 
   await call('POST', '/products', { name: 'Decaf' });
   await call('POST', '/set', { storeId: 1, productId: 1, count: 0 });
   await addVendor('farm', 'farm@example.com');
+  await setPassword('farm@example.com');
   const farm = await signIn('farm@example.com');
   const farmJson = (method: string, path: string, body?: unknown) => json(method, path, body, farm);
   // Same name as Off By One's product: a different business may use it.

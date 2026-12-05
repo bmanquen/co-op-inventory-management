@@ -14,8 +14,6 @@ const setup = () =>
     auth: makeAuth(db(), {
       secret: need(process.env.BETTER_AUTH_SECRET, 'BETTER_AUTH_SECRET'),
       send: resend(need(process.env.RESEND_API_KEY, 'RESEND_API_KEY'), need(process.env.EMAIL_FROM, 'EMAIL_FROM')),
-      // App Store and Play review sign in as this address with this code.
-      fixedCode: (email) => (process.env.REVIEW_EMAIL && email === process.env.REVIEW_EMAIL.toLowerCase() ? process.env.REVIEW_CODE : undefined),
     }),
     // Unset once every phone runs a build with email sign-in.
     teamCode: process.env.TEAM_CODE,

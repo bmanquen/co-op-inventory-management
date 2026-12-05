@@ -16,8 +16,9 @@ const db = test
       authToken: process.env.TURSO_AUTH_TOKEN,
     });
 
-// Tests: the old team code is `test-code`, admin@example.com is Off By One's owner, and every
-// sign-in code is 123456. Local dev: codes go by email with RESEND_API_KEY, else to this console.
+// Tests: the old team code is `test-code`, admin@example.com is Off By One's owner with the password
+// `test-password`, and every emailed code is 123456. Local dev: codes go by email with RESEND_API_KEY,
+// else to this console.
 const auth = makeAuth(db, {
   secret: test ? 'test-secret-test-secret-test-secret' : (process.env.BETTER_AUTH_SECRET ?? ''),
   send: process.env.RESEND_API_KEY && !test
@@ -32,6 +33,11 @@ const server = { auth, teamCode: test ? 'test-code' : process.env.TEAM_CODE, adm
 
 await migrate(db);
 await migrateAccounts(db, auth, server.adminEmail);
+if (test) {
+  const ctx = await auth.$context;
+  const admin = await ctx.internalAdapter.findUserByEmail('admin@example.com');
+  if (admin) await ctx.internalAdapter.linkAccount({ userId: admin.user.id, providerId: 'credential', accountId: admin.user.id, password: await ctx.password.hash('test-password') });
+}
 
 // app.ts's local API address (its default). Not imported: app.ts imports Exact's modules, which only Exact's build reads.
 Bun.serve({ hostname: '127.0.0.1', port: 8787, fetch: (req) => handle(req, db, server) });

@@ -32,8 +32,8 @@ whether notes are sent and whether to keep a diary; under `never`, skip all of t
 
 ## This app
 
-Consign (formerly Co-op Inventory): coffee stock at each store, on Turso. People sign in with a 6-digit code sent to
-their email (Better Auth, `src/server/auth.ts`) and belong to organizations (a vendor owns its products). The old shared
+Consign (formerly Co-op Inventory): coffee stock at each store, on Turso. People sign in with email and password (Better Auth,
+`src/server/auth.ts`; a 6-digit code sent by email sets a first or forgotten password) and belong to organizations (a vendor owns its products). The old shared
 `TEAM_CODE` still works as Off By One for builds already on phones, until it is removed from EAS.
 The repo root is the Exact app (`app.contract`, `app.ts`, `app.forma`, `app.test.contract`, `app.json`)
 plus a small Expo project that only hosts it:
@@ -51,11 +51,11 @@ and `exact.mjs` finds it beside this repository or through `EXACT=<checkout>`. T
 and the database client `server.ts` uses from npm.
 
 - `TURSO_DATABASE_URL=… TURSO_AUTH_TOKEN=… BETTER_AUTH_SECRET=… ADMIN_EMAIL=… bun server.ts`: the API on 127.0.0.1:8787,
-  on Turso. Without `RESEND_API_KEY` it prints sign-in codes to its console. Every request needs
+  on Turso. Without `RESEND_API_KEY` it prints password codes to its console. Every request needs
   `Authorization: Bearer <session token or team code>`.
 - `bun exact.mjs web`: the app on 127.0.0.1:8765.
-- `bun exact.mjs test web` / `verify`: the tests, on a scratch database where admin@example.com signs in with 123456
-  and the old team code is `test-code`
+- `bun exact.mjs test web` / `verify`: the tests, on a scratch database where admin@example.com signs in with
+  `test-password`, emailed codes are 123456, and the old team code is `test-code`
   (stop `server.ts` first).
 - `bun test tools/`: the API on its own, on an in-memory database (`tools/` never makes Exact's build stale).
 - `npx tsc --noEmit` and `npx expo lint`: the API's typecheck and lint. Exact type-checks `app.ts` on

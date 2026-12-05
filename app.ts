@@ -240,31 +240,47 @@ async function save(storage: Storage, code: string, change: Queued, online: () =
 }
 const post = (code: string, path: string, body: unknown) => write(code, path, { method: 'POST', body: JSON.stringify(body) });
 
+// Better Auth's answers say what went wrong with a `code`; these are the ones a person can act on.
+const AUTH_ERRORS: Record<string, string> = {
+  INVALID_EMAIL_OR_PASSWORD: 'Wrong email or password.',
+  INVALID_OTP: 'That code didn’t work. Check it, or ask for a new one.',
+  OTP_EXPIRED: 'That code expired. Ask for a new one.',
+  TOO_MANY_ATTEMPTS: 'Too many tries. Ask for a new code.',
+  PASSWORD_TOO_SHORT: 'Use at least 10 characters.',
+  PASSWORD_TOO_LONG: 'Use at most 128 characters.',
+};
+async function authPost(path: string, body: unknown): Promise<{ ok: boolean; error: string; token?: unknown }> {
+  try {
+    const res = await request('', path, { method: 'POST', body: JSON.stringify(body) });
+    const got = (await res.json().catch(() => ({}))) as { token?: unknown; code?: unknown };
+    if (res.ok) return { ok: true, error: '', token: got.token };
+    const error = res.status === 429 ? 'Too many tries. Wait a minute and try again.' : AUTH_ERRORS[String(got.code)] ?? 'The server had a problem. Try again.';
+    return { ok: false, error };
+  } catch (e) {
+    if (errCode(e) === 'bake') throw e;
+    return { ok: false, error: 'Can’t reach the server. Check your connection and try again.' };
+  }
+}
+// Signs in with a password. Changes this device queued under the old team code (or an ended session)
+// move to the new session before it is used, so no waiting tap is lost.
+async function session(storage: Storage, email: string, password: string, old: string) {
+  const reply = await authPost('/auth/sign-in/email', { email, password });
+  if (!reply.ok || typeof reply.token !== 'string') return { ok: false, error: reply.error || 'The server had a problem. Try again.', token: '' };
+  const token = reply.token;
+  if (old !== '') await outbox(storage, (db) => db.execute('UPDATE pending SET code = ? WHERE code = ?', [token, old]));
+  return { ok: true, error: '', token };
+}
+
 const sources: Sources = {
   whichHost: async () => ({ web: exactHost() === 'web' }),
-  // Better Auth sends a code only to an address a business added, but answers the same either way, so
-  // nobody can learn who has an account.
-  sendCode: ([email]) => post('', '/auth/email-otp/send-verification-otp', { email, type: 'sign-in' }),
-  // Changes this device queued under the old team code (or an ended session) move to the new session
-  // before it is used, so no waiting tap is lost.
-  verifyCode: async ([email, otp, old], _kept, storage) => {
-    try {
-      const res = await request('', '/auth/sign-in/email-otp', { method: 'POST', body: JSON.stringify({ email, otp }) });
-      const body = (await res.json().catch(() => ({}))) as { token?: unknown; code?: unknown };
-      if (!res.ok || typeof body.token !== 'string') {
-        const error = body.code === 'TOO_MANY_ATTEMPTS' || res.status === 429 ? 'Too many tries. Ask for a new code in a minute.'
-          : body.code === 'OTP_EXPIRED' ? 'That code expired. Ask for a new one.'
-          : res.status === 400 ? 'That code didn’t work. Check it, or ask for a new one. Only an email a business added can sign in.'
-          : 'The server had a problem. Try again.';
-        return { ok: false, error, token: '' };
-      }
-      const token = body.token;
-      if (old !== '') await outbox(storage, (db) => db.execute('UPDATE pending SET code = ? WHERE code = ?', [token, old]));
-      return { ok: true, error: '', token };
-    } catch (e) {
-      if (errCode(e) === 'bake') throw e;
-      return { ok: false, error: 'Can’t reach the server. Check your connection and try again.', token: '' };
-    }
+  // A code to set a first password or reset a forgotten one. Better Auth emails one only to an address a
+  // business added, but answers the same either way, so nobody can learn who has an account.
+  sendCode: ([email]) => post('', '/auth/email-otp/send-verification-otp', { email, type: 'forget-password' }),
+  signIn: ([email, password, old], _kept, storage) => session(storage, email, password, old),
+  // Sets the password with the emailed code, then signs in with it.
+  setPassword: async ([email, otp, password, old], _kept, storage) => {
+    const reply = await authPost('/auth/email-otp/reset-password', { email, otp, password });
+    return reply.ok ? session(storage, email, password, old) : { ...reply, token: '' };
   },
   loadStores: ([code], _kept, storage) => names(code, 'stores', storage),
   loadProducts: ([code], _kept, storage) => names(code, 'products', storage),

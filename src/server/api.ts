@@ -319,6 +319,8 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
   if (req.method === 'GET' && (path === '/clover/connect' || path === '/clover/callback')) return clover(req, path, db);
   // Sign-in, sign-out and account deletion: Better Auth's own endpoints, at the path it's configured for.
   // Without cookies either way: the bearer token is the only session, so no page can ride on one (CSRF).
+  // One way in: a password. An emailed code only sets one (/auth/email-otp/reset-password).
+  if (path === '/auth/sign-in/email-otp') return send({ error: 'Sign in with your password.' }, 404);
   if (path.startsWith('/auth/')) {
     const headers = new Headers(req.headers);
     headers.delete('cookie');
