@@ -150,6 +150,12 @@ component App
   derive signInError = (denied and quiet ? "You’ve been signed out. Sign in again to keep going."
     : quiet ? "" : verifyError != "" ? verifyError : replyError(asked))
   derive typedEmail = draftEmail.trim().toLowerCase()
+  // One string a line: a scanner reads `password." : …` on one line as a password being assigned.
+  derive signInPrompt = (not resetting
+    ? "Sign in with your email and password."
+    : codeSentTo == ""
+    ? "New here, or forgot your password? We’ll email you a code to set one."
+    : `Enter the code we sent to ${codeSentTo} and choose a password.`)
   derive saving = pending(adjusted) or pending(counted) or pending(added) or pending(removed)
   // Why the latest save failed. An older failure of another kind (a delete) no longer shows once later saves work.
   derive saveError = (lastWrite == "adjusted" ? replyError(adjusted) : lastWrite == "counted" ? replyError(counted)
@@ -547,7 +553,7 @@ component App
           // first password or a forgotten one is the email, then the 6-digit code sent to it with a new password.
           column flex=1 justify-content="center" width="100%" max-width="24rem" margin="0px auto" box-sizing="border-box" padding="24px"
             text "Consign" role="heading" aria-level=1 font-size="1.5rem" font-weight=700 letter-spacing="-0.01em" color="ink.strong" margin-bottom="4px"
-            text (not resetting ? "Sign in with your email and password." : codeSentTo == "" ? "New here, or forgot your password? We’ll email you a code to set one." : `Enter the code we sent to ${codeSentTo} and choose a password.`)
+            text signInPrompt
               font-size="0.9375rem" color="ink.muted" margin-bottom="16px" testId="sign-in-prompt"
             column gap="12px"
               if not resetting or codeSentTo == ""
