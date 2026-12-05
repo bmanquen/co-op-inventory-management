@@ -248,10 +248,11 @@ const AUTH_ERRORS: Record<string, string> = {
   TOO_MANY_ATTEMPTS: 'Too many tries. Ask for a new code.',
   PASSWORD_TOO_SHORT: 'Use at least 10 characters.',
   PASSWORD_TOO_LONG: 'Use at most 128 characters.',
+  INVALID_PASSWORD: 'Wrong password. Your account wasn’t deleted.',
 };
-async function authPost(path: string, body: unknown): Promise<{ ok: boolean; error: string; token?: unknown }> {
+async function authPost(path: string, body: unknown, code = ''): Promise<{ ok: boolean; error: string; token?: unknown }> {
   try {
-    const res = await request('', path, { method: 'POST', body: JSON.stringify(body) });
+    const res = await request(code, path, { method: 'POST', body: JSON.stringify(body) });
     const got = (await res.json().catch(() => ({}))) as { token?: unknown; code?: unknown };
     if (res.ok) return { ok: true, error: '', token: got.token };
     const error = res.status === 429 ? 'Too many tries. Wait a minute and try again.' : AUTH_ERRORS[String(got.code)] ?? 'The server had a problem. Try again.';
@@ -332,7 +333,10 @@ const sources: Sources = {
     await outbox(storage, (db) => db.transaction([{ sql: 'DELETE FROM pending' }, { sql: 'DELETE FROM seen' }]));
     return { ok: true, error: '' };
   },
-  deleteAccount: ([code]) => post(code, '/auth/delete-user', {}),
+  deleteAccount: async ([code, password]) => {
+    const { ok, error } = await authPost('/auth/delete-user', { password }, code);
+    return { ok, error };
+  },
 };
 export const answer: Answer = (source, args, store, storage, native) => sources[source](args, store, storage, native);
 

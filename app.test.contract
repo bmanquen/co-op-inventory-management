@@ -59,23 +59,37 @@ test "a code sent by email sets a new password, which then signs in"
   clock data
   expect state email == "admin@example.com"
 
-test "Delete Account says why when it fails, and signs out when it works"
+test "Delete Account asks for the password, says why when it fails, and signs out when it works"
   type "email" "admin@example.com"
   type "password" "test-password"
   tap "sign-in"
   clock data
   clock settle
   tap "no-stores"
-  fail fetch "http://127.0.0.1:8787"
+  // Nothing to press until the password is typed.
   tap "delete-account"
   clock settle
+  expect state deletePassword == ""
+  expect disabled "delete-confirm"
+  // A wrong password deletes nothing and says so.
+  type "delete-password" "wrong-password"
   tap "delete-confirm"
   clock data
   expect state email == "admin@example.com"
-  expect tree has "delete-error"
+  expect text "delete-error" == "Wrong password. Your account wasn’t deleted."
+  fail fetch "http://127.0.0.1:8787"
+  tap "delete-account"
+  clock settle
+  expect state deletePassword == ""
+  type "delete-password" "test-password"
+  tap "delete-confirm"
+  clock data
+  expect state email == "admin@example.com"
+  expect text "delete-error" == "Can’t reach the server. Check your connection and try again."
   pass fetch "http://127.0.0.1:8787"
   tap "delete-account"
   clock settle
+  type "delete-password" "test-password"
   tap "delete-confirm"
   clock data
   expect state code == ""

@@ -412,11 +412,38 @@ test('only people a business added can set a password and sign in; a code works 
   expect(await setPassword('admin@example.com', 'a brand new password')).toBe(200);
   expect((await call('GET', '/stores', undefined, other)).status).toBe(401);
   expect(await signIn('admin@example.com')).toBe('');
-  // Delete Account works on a session signed in days ago, not only today's.
-  const old = await signIn('admin@example.com', 'a brand new password');
+});
+
+test('deleting an account takes its password and removes everything that names the person', async () => {
+  const now = new Date().toISOString();
+  expect(await setPassword('admin@example.com')).toBe(200);
+  const token = await signIn('admin@example.com');
+  const other = await signIn('admin@example.com');
+  // Things that name the person: an invitation they sent, one sent to them, and an unused emailed code.
+  await db.batch(
+    [
+      { sql: "INSERT INTO invitation (id, organizationId, email, role, status, expiresAt, createdAt, inviterId) SELECT 'i1', ?1, 'new@example.com', 'member', 'pending', ?2, ?2, id FROM user", args: ['offbyone', now] },
+      { sql: "INSERT INTO invitation (id, organizationId, email, role, status, expiresAt, createdAt, inviterId) SELECT 'i2', ?1, 'admin@example.com', 'member', 'pending', ?2, ?2, id FROM user", args: ['offbyone', now] },
+    ],
+    'write',
+  );
+  await call('POST', '/auth/email-otp/send-verification-otp', { email: 'admin@example.com', type: 'forget-password' }, '');
+  const count = async (table: string) => Number((await db.execute(`SELECT count(*) AS n FROM ${table}`)).rows[0].n);
+  expect(await count('verification')).toBe(1);
+  // Never without the password, even on a session from a minute ago; a wrong one deletes nothing.
+  for (const [body, path] of [[{}, '/auth/delete-user'], [{ password: '' }, '/auth/delete-user'], [{}, '/auth/delete-user/'], [{ password: 'wrong password!' }, '/auth/delete-user']] as const) {
+    expect((await call('POST', path, body, token)).status).not.toBe(200);
+  }
+  expect(await count('user')).toBe(1);
+  // Even a session signed in days ago deletes with the password.
   await db.execute({ sql: 'UPDATE session SET createdAt = ?', args: [new Date(Date.now() - 2 * 86400e3).toISOString()] });
-  expect((await call('POST', '/auth/delete-user', {}, old)).status).toBe(200);
-  expect((await call('GET', '/stores', undefined, old)).status).toBe(401);
+  expect((await call('POST', '/auth/delete-user', { password: PASSWORD }, token)).status).toBe(200);
+  for (const table of ['user', 'session', 'account', 'member', 'invitation', 'verification']) expect([table, await count(table)]).toEqual([table, 0]);
+  expect((await call('GET', '/stores', undefined, other)).status).toBe(401);
+  // The business's products stay, and the next server start doesn't add the admin back.
+  await migrateAccounts(db, server.auth, server.adminEmail);
+  expect(await count('user')).toBe(0);
+  expect(await count('organization')).toBe(1);
 });
 
 test('a vendor sees and changes only its own products, and the old team code is Off By One', async () => {

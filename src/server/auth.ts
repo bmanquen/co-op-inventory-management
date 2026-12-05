@@ -28,14 +28,29 @@ export const makeAuth = (db: Client, { secret, send, fixedCode, origins }: AuthO
     trustedOrigins: origins,
     database: { dialect: dialect(db), type: 'sqlite' },
     // Lasts 60 days and renews when used, so a phone left in a drawer over a holiday stays signed in.
-    // freshAge 0: Delete Account works on any session, not only one from the last day; the app has no
-    // re-sign-in step, and the bearer token is already the whole account on this device.
-    session: { expiresIn: 60 * 86400, updateAge: 86400, freshAge: 0 },
+    session: { expiresIn: 60 * 86400, updateAge: 86400 },
     // Nobody signs up: a business adds people, who then set a password with an emailed code.
     // A reset signs out every other device, in case the password was the problem.
     emailAndPassword: { enabled: true, disableSignUp: true, minPasswordLength: 10, revokeSessionsOnPasswordReset: true },
     // Apple requires deleting an account from inside the app.
-    user: { deleteUser: { enabled: true } },
+    // api.ts refuses it without the password. Better Auth removes the user, their sessions and password;
+    // this removes the rest that names them, without relying on foreign keys: memberships, invitations
+    // and emailed codes. Their business's products and counts are the business's, and stay.
+    user: {
+      deleteUser: {
+        enabled: true,
+        afterDelete: async (user) => {
+          await db.batch(
+            [
+              { sql: 'DELETE FROM member WHERE userId = ?', args: [user.id] },
+              { sql: 'DELETE FROM invitation WHERE email = ?1 OR inviterId = ?2', args: [user.email, user.id] },
+              { sql: "DELETE FROM verification WHERE identifier LIKE '%-otp-' || ?", args: [user.email] },
+            ],
+            'write',
+          );
+        },
+      },
+    },
     // In the database, since Workers isolates don't share memory: someone can't ask for codes in a loop.
     rateLimit: { enabled: true, storage: 'database', modelName: 'rate_limit', customRules: { '/email-otp/send-verification-otp': { window: 60, max: 3 } } },
     advanced: { ipAddress: { ipAddressHeaders: ['cf-connecting-ip', 'x-forwarded-for'] } },

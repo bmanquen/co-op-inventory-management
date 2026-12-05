@@ -325,6 +325,11 @@ export async function handle(req: Request, db: Client, server: Server): Promise<
     const headers = new Headers(req.headers);
     headers.delete('cookie');
     const body = req.method === 'GET' || req.method === 'HEAD' ? undefined : await req.arrayBuffer();
+    // Deleting an account always takes its password, even on a session from the last hour.
+    if (path === '/auth/delete-user') {
+      const given = (() => { try { return JSON.parse(new TextDecoder().decode(body)).password; } catch { return undefined; } })();
+      if (typeof given !== 'string' || !given) return send({ error: 'Enter your password to delete your account.', code: 'INVALID_PASSWORD' }, 400);
+    }
     const res = await server.auth.handler(new Request(new URL(path + url.search, url.origin), { method: req.method, headers, body }));
     const out = new Response(res.body, res);
     out.headers.delete('set-cookie');

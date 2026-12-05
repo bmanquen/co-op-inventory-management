@@ -89,6 +89,8 @@ component App
   state draftEmail = ""
   state draftPassword = ""
   state draftOtp = ""
+  // The password typed to confirm Delete Account.
+  state deletePassword = ""
   // Setting a first password or a forgotten one, with a 6-digit code sent by email.
   state resetting = false
   // The address the code went to; "" while asking for the address.
@@ -268,10 +270,14 @@ component App
     // So the next person doesn't see this one's failed save as "Not saved".
     lastWrite = ""
   action askDelete
+    deletePassword = ""
     showModal("delete-account")
+  action editDeletePassword(v: string)
+    deletePassword = v
+  // The server refuses a delete without the account's password.
   action deleteAccount
-    if not pending(deleted)
-      send deleted = deleteAccount(code)
+    if deletePassword != "" and not pending(deleted)
+      send deleted = deleteAccount(code, deletePassword)
   action afterDelete
     if replyError(deleted) == ""
       signOut()
@@ -659,10 +665,11 @@ component App
           text "Sign Out"
       // Apple requires deleting an account from inside the app. The business and its products stay.
       dialog id="delete-account" role="alertdialog" aria-label="Delete your account?"
-        text `This removes ${email} from Consign and signs you out on every device. Your business’s products and counts stay.`
+        text `This permanently deletes ${email}: its password, its sign-ins on every device and its place in your business. It can’t be undone. Your business’s products and counts stay. Enter your password to confirm.`
+        input type="password" value=deletePassword input=editDeletePassword placeholder="Password" aria-label="Password" autocomplete="current-password" testId="delete-password"
         button commandfor="delete-account" command="close" testId="delete-cancel"
           text "Cancel"
-        button press=deleteAccount destructive=true commandfor="delete-account" command="close" testId="delete-confirm"
+        button press=deleteAccount disabled=(deletePassword == "") destructive=true commandfor="delete-account" command="close" testId="delete-confirm"
           text "Delete Account"
 
 // Every tab's title, with whether the last change reached the server (React Native's SyncStatus).

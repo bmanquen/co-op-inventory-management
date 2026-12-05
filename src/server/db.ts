@@ -63,6 +63,8 @@ export const OFF_BY_ONE = 'offbyone';
 export async function migrateAccounts(db: Pick<Client, 'batch' | 'execute'>, auth: Auth, adminEmail?: string) {
   await (await getMigrations(auth.options)).runMigrations();
   const has = await db.execute("SELECT 1 FROM pragma_table_info('products') WHERE name = 'org_id'");
+  // The admin is added once, with Off By One, so an admin who deletes their account stays deleted.
+  if ((await db.execute({ sql: 'SELECT 1 FROM organization WHERE id = ?', args: [OFF_BY_ONE] })).rows.length) adminEmail = undefined;
   const now = new Date().toISOString();
   await db.batch(
     [
